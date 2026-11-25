@@ -356,7 +356,11 @@ function buildSystemInfoSeed(platform: Platform): NewMiniAppInput {
     },
     {
       id: makeWidgetId(),
-      kind: "status",
+      // The CPU load indicator doubles as the W2 showcase: a gauge with
+      // threshold bands (mirrors how the openvpn3 seed exercises the
+      // existing widget kinds), wired to the same per-platform probe the
+      // status variant used.
+      kind: "gauge",
       layout: { x: 154, y: 16, w: 130, h: 72 },
       label: "CPU load",
       source: {
@@ -365,7 +369,16 @@ function buildSystemInfoSeed(platform: Platform): NewMiniAppInput {
         shell: cpuLoad.shell,
       },
       intervalMs: 5000,
-      mapping: { mode: "raw" },
+      mapping: {
+        mode: "numeric",
+        numericThresholds: [
+          { from: 85, color: "var(--color-danger)" },
+          { from: 60, color: "var(--app-color-edit)" },
+        ],
+      },
+      min: 0,
+      max: 100,
+      unit: "%",
     },
     {
       id: makeWidgetId(),

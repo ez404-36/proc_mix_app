@@ -134,6 +134,11 @@ function buildStatusConfigs(
         intervalMs:
           w.intervalMs > 0 ? w.intervalMs : DEFAULT_STATUS_INTERVAL_MS,
         mapping: w.mapping,
+        notify: w.notify,
+        // Secret artifacts must be redactable in notify title/body — the
+        // specs ride along only with the notify payload (see
+        // `sendMiniAppNotification`).
+        artifactSpecs: artifacts,
         variableValues,
       });
     } else if (w.kind === "toggle" && w.status !== undefined) {
@@ -145,6 +150,40 @@ function buildStatusConfigs(
             ? (w.status.intervalMs ?? DEFAULT_STATUS_INTERVAL_MS)
             : DEFAULT_STATUS_INTERVAL_MS,
         mapping: w.status.mapping,
+        variableValues,
+      });
+    } else if (w.kind === "gauge" || w.kind === "sparkline") {
+      configs.push({
+        widgetId: w.id,
+        source: withStatusArtifactVariableSpecs(w.source, artifacts),
+        intervalMs:
+          w.intervalMs > 0 ? w.intervalMs : DEFAULT_STATUS_INTERVAL_MS,
+        mapping: w.mapping,
+        variableValues,
+      });
+    } else if (w.kind === "table") {
+      // A table has no StatusMapping: the probe's raw output IS the data —
+      // the renderer splits it into rows (utils/miniappTable). The config
+      // omits `mapping` and the poller falls back to `mode: "raw"`, so the
+      // settled result's `rawValue` carries the multi-line output.
+      configs.push({
+        widgetId: w.id,
+        source: withStatusArtifactVariableSpecs(w.source, artifacts),
+        intervalMs:
+          w.intervalMs > 0 ? w.intervalMs : DEFAULT_STATUS_INTERVAL_MS,
+        variableValues,
+      });
+    } else if (w.kind === "log-viewer") {
+      // A log-viewer has no StatusMapping either: its buffer consumes the
+      // probe's raw output line-by-line (the LogViewerWidget renderer), so
+      // the config passes the same `mode: "raw"` fallback the table uses and
+      // the settled result's `rawValue` carries the output verbatim.
+      configs.push({
+        widgetId: w.id,
+        source: withStatusArtifactVariableSpecs(w.source, artifacts),
+        intervalMs:
+          w.intervalMs > 0 ? w.intervalMs : DEFAULT_STATUS_INTERVAL_MS,
+        mapping: { mode: "raw" },
         variableValues,
       });
     }

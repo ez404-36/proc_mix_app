@@ -17,8 +17,12 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { StatusMapping, StatusSource } from "../types";
-import { runStatusProbe } from "../utils/miniappRepository";
+import type { MiniAppNotifyConfig, StatusMapping, StatusSource } from "../types";
+import {
+  runStatusProbe,
+  sendMiniAppNotification,
+} from "../utils/miniappRepository";
+import type { ArtifactSpecSource } from "../utils/miniappInlineCommand";
 
 /**
  * Result of a headless status probe. Structurally identical to the wire
@@ -32,6 +36,12 @@ export interface StatusProbeResult {
   fields: Record<string, unknown>;
   returnValue: unknown | null;
   stdoutTail: string | null;
+  /**
+   * HTTP probes only: the kernel-side 1 MiB body cap was hit and the body
+   * was cut. Shell probes never set it; the mapping never reads it — it is
+   * carried for callers (and tests) that want to know the body is partial.
+   */
+  truncated?: boolean;
 }
 
 /**
@@ -123,7 +133,15 @@ export interface StatusWidgetConfig {
   widgetId: string;
   source: StatusSource;
   intervalMs: number;
-  mapping: StatusMapping;
+  /**
+   * Optional mapping. `status` / `toggle` / `gauge` / `sparkline` widgets
+   * always carry one; the `table` widget does NOT (its probe output is
+   * consumed line-by-line by the renderer, `utils/miniappTable`), and its
+   * config omits the field. An absent mapping is applied as plain
+   * `mode: "raw"` so the poller still produces a settled `ok` result whose
+   * `rawValue` carries the probe's raw output.
+   */
+  mapping?: StatusMapping;
   /**
    * Optional per-probe `${name}` resolutions. These are the current
    * Mini-App artifact values (collected by the runner from interactive
@@ -136,6 +154,21 @@ export interface StatusWidgetConfig {
    * fresh values.
    */
   variableValues?: Readonly<Record<string, string>>;
+  /**
+   * Optional notify rules (W5, `status` widgets only). When the probe's raw
+   * value TRANSITIONS from "no rule matched" to "some rule matched", the
+   * poller fires one system notification through the kernel command
+   * (`miniapp_notify`) — deduplicated per widget until the state flips back
+   * to "no match". Omitted for every other widget kind.
+   */
+  notify?: MiniAppNotifyConfig;
+  /**
+   * The panel's artifact specs (only alongside `notify`): a `secret`-variant
+   * artifact becomes a `sensitive` variable spec, which is what puts its
+   * resolved value into the kernel-side redaction set before the
+   * notification text is shown. See `utils/miniappInlineCommand`.
+   */
+  artifactSpecs?: ReadonlyArray<ArtifactSpecSource>;
 }
 
 /** Floor for the polling interval — anything tighter would hammer the shell. */
@@ -233,6 +266,91 @@ function ruleMatches(rule: MatchableRule, rawString: string): boolean {
   }
 }
 
+/** Decision of one {@link NotifyRuleEvaluator} step: fire a notification on
+ *  a "no-match → match" transition, or hold (repeat match / still no match). */
+export type NotifyDecision = "notify" | "hold";
+
+/**
+ * Per-widget notify deduplication (W5). Feed it each settled probe's raw
+ * value; it returns `"notify"` exactly when the CURRENT value matches at
+ * least one rule AND the PREVIOUS observed value matched none — so an
+ * alert that stays true for hours produces ONE notification, and a new
+ * outage after a recovery produces a fresh one.
+ *
+ * The initial observation counts as a transition when it matches: a panel
+ * opened against an already-failing resource should alert immediately
+ * rather than silently swallow the condition. An `error` probe result
+ * simply is not fed in — an unobservable state never advances the dedup
+ * baseline (see the hook: notify evaluation runs only for settled results).
+ *
+ * The poller owns one evaluator per widget id inside its lifecycle scope, so
+ * a panel switch (which rebuilds the configs / remounts the runner) resets
+ * the dedup state by construction.
+ */
+export class NotifyRuleEvaluator {
+  private lastMatched = false;
+
+  constructor(
+    private readonly rules: ReadonlyArray<{
+      match: string;
+      matchMode?: "exact" | "contains" | "regex";
+    }>,
+  ) {}
+
+  next(rawString: string): NotifyDecision {
+    const matched = this.rules.some((rule) => ruleMatches(rule, rawString));
+    const isTransition = matched && !this.lastMatched;
+    this.lastMatched = matched;
+    return isTransition ? "notify" : "hold";
+  }
+}
+
+/**
+ * Extract the first number from a raw probe value. Numbers pass through;
+ * strings yield their first numeric token (`"12 % busy"` → 12, `"-3.5 GiB"`
+ * → -3.5); anything else (null / object / no digits) is `null` — the caller
+ * decides how a non-numeric value degrades. Exported for the gauge and
+ * sparkline renderers, which need the NUMBER (bar math), not the label.
+ */
+export function extractNumber(value: unknown): number | null {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value !== "string") return null;
+  const match = /-?\d+(?:\.\d+)?/.exec(value);
+  return match === null ? null : Number.parseFloat(match[0]);
+}
+
+/**
+ * Display formatting for a numeric value: integers render without decimals;
+ * fractions keep at most two (floating-point parse noise like 12.000000001
+ * collapses to 12). Shared by the numeric status label, the gauge readout,
+ * and the sparkline's latest-value caption.
+ */
+export function formatNumber(value: number): string {
+  const rounded = Number(value.toFixed(2));
+  return String(rounded);
+}
+
+/**
+ * Threshold colour for a numeric value: thresholds are LOWER bounds
+ * (`value >= from` → colour), evaluated from the highest `from` down — so
+ * the top band is always open-ended and a value above every bound still
+ * matches the largest threshold. Below all bounds → `undefined` (the
+ * theme's default colour). A malformed entry (non-finite `from`) is skipped
+ * rather than throwing inside the poller.
+ */
+export function resolveThresholdColor(
+  value: number,
+  thresholds: ReadonlyArray<{ from: number; color?: string }> | undefined,
+): string | undefined {
+  if (thresholds === undefined) return undefined;
+  const sorted = [...thresholds].sort((a, b) => b.from - a.from);
+  for (const threshold of sorted) {
+    if (!Number.isFinite(threshold.from)) continue;
+    if (value >= threshold.from) return threshold.color;
+  }
+  return undefined;
+}
+
 /**
  * Turn a probe result into a display-ready {@link StatusResult} using the
  * widget's {@link StatusMapping}. Pure — no React, no IPC, no side effects.
@@ -285,6 +403,36 @@ export function applyStatusMapping(
     return { state: "ok", label: rawString, rawValue };
   }
 
+  // mode === "numeric": the probe's value IS a number — extract it, format
+  // it as the label, and colour it by the threshold bands. A probe with no
+  // extractable number degrades to `unmatched` (the raw string verbatim when
+  // short), mirroring the mapped-miss semantics: the mapping declared "this
+  // value is numeric" and the value disagreed.
+  if (mapping.mode === "numeric") {
+    const parsed = extractNumber(rawValue);
+    if (parsed === null) {
+      const isDisplayable =
+        rawString.length <= UNMATCHED_RAW_DISPLAY_LIMIT &&
+        !rawString.includes("\n");
+      return isDisplayable
+        ? { state: "unmatched", label: rawString, rawValue, rawString }
+        : {
+            state: "unmatched",
+            label: "",
+            messageKey: STATUS_UNMATCHED_KEY,
+            rawValue,
+            rawString,
+          };
+    }
+    const color = resolveThresholdColor(parsed, mapping.numericThresholds);
+    return {
+      state: "ok",
+      label: formatNumber(parsed),
+      ...(color !== undefined ? { color } : {}),
+      rawValue,
+    };
+  }
+
   // mode === "mapped": first rule whose matchMode strategy matches wins.
   const rules = mapping.rules ?? [];
   const matched = rules.find((rule) => ruleMatches(rule, rawString));
@@ -333,6 +481,7 @@ function configSignature(configs: StatusWidgetConfig[]): string {
         interval: Math.max(MIN_INTERVAL_MS, c.intervalMs),
         source: c.source,
         mapping: c.mapping,
+        notify: c.notify,
       }),
     )
     .join("|");
@@ -402,6 +551,10 @@ export function useMiniAppStatusPolling(
     // survives a visibility flip so a broken probe does not regain full rate
     // just because the user switched tabs.
     const failures = new Map<string, number>();
+    // Notify dedup state per widget (W5). Living INSIDE the effect scope is
+    // what makes a panel switch reset it: a new config signature rebuilds
+    // this whole closure, dropping the evaluators with it.
+    const notifyEvaluators = new Map<string, NotifyRuleEvaluator>();
 
     /**
      * Arm the next probe for `widgetId` after the backoff-adjusted delay.
@@ -460,7 +613,7 @@ export function useMiniAppStatusPolling(
             config.variableValues,
           );
           if (cancelled) return;
-          next = applyStatusMapping(probeResult, config.mapping);
+          next = applyStatusMapping(probeResult, config.mapping ?? { mode: "raw" });
         } catch (err) {
           if (cancelled) return;
           // A throw here is the probe failing to START (missing command,
@@ -482,6 +635,36 @@ export function useMiniAppStatusPolling(
           failures.set(config.widgetId, 0);
         }
         setResults((prev) => ({ ...prev, [config.widgetId]: next }));
+        // Notify rules (status widgets with a `notify` config): evaluate the
+        // raw value against the rules and fire ONE kernel-side system
+        // notification on a "no-match → match" transition. Only SETTLED
+        // results are fed in — an `error` probe never advances the dedup
+        // baseline, so a flapping probe cannot suppress a later real alert.
+        if (
+          config.notify !== undefined &&
+          (next.state === "ok" || next.state === "unmatched")
+        ) {
+          let evaluator = notifyEvaluators.get(config.widgetId);
+          if (evaluator === undefined) {
+            evaluator = new NotifyRuleEvaluator(config.notify.rules);
+            notifyEvaluators.set(config.widgetId, evaluator);
+          }
+          const decision = evaluator.next(stringifyValue(next.rawValue).trim());
+          if (decision === "notify") {
+            // Fire-and-forget: the kernel command logs its own failures and
+            // a broken notification must never break the polling loop, so
+            // an IPC-level rejection is swallowed here by design (the Rust
+            // side is the authoritative logger — mirroring the tray's
+            // best-effort notification handling).
+            void sendMiniAppNotification(
+              config.notify,
+              config.variableValues ?? {},
+              config.artifactSpecs ?? [],
+            ).catch(() => {
+              // Best-effort by contract — see the comment above.
+            });
+          }
+        }
         // Reschedule only after the probe settles, so a slow probe cannot
         // stack up requests and a failing one backs off.
         scheduleNext(config.widgetId);

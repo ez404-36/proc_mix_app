@@ -10535,6 +10535,22 @@ body.is-editor-fullscreen .output-panel {
   color: var(--color-text);
 }
 
+/* Toggle while its on/off action is executing (a runtime-only state — never
+   persisted). The whole row dims and the cursor hints that work is in
+   flight; the switch is disabled for the same window, so clicks are
+   ignored. The longer optimistic transition after the spawn keeps its own
+   "Turning on/off…" badge (see ToggleWidget). */
+.miniapp-widget__toggle.is-pending {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+/* A disabled `.toggle-switch` carries no cursor of its own, so the pending
+   cursor would stop at the switch — re-declare it for the control only. */
+.miniapp-widget__toggle.is-pending .toggle-switch {
+  cursor: progress;
+}
+
 /* Marks a switch position that is NOT verified against the real world (no
    status source, or a status source with no `onValue` mapping). */
 .miniapp-widget__unverified {
@@ -10639,6 +10655,266 @@ body.is-editor-fullscreen .output-panel {
 .miniapp-widget__open,
 .miniapp-widget__reveal {
   flex-shrink: 0;
+}
+
+/* Value widgets (slider / select / checklist): label above a control, same
+   skeleton as the artifact widget. All three write into a target artifact at
+   runtime, so they reuse the artifact widget's label/row vocabulary instead
+   of introducing a new family. */
+.miniapp-widget__slider,
+.miniapp-widget__select,
+.miniapp-widget__checklist {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.miniapp-widget__slider-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* The native range input is styled only where the browser chrome needs
+   taming: full row width and a compact height so label + slider fit the
+   48px widget floor. Track/thumb visuals stay native per platform. */
+.miniapp-widget__range-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 20px;
+  margin: 0;
+}
+
+.miniapp-widget__slider-value {
+  flex-shrink: 0;
+  min-width: 4ch;
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+
+/* The select reuses the global `.input` chrome; only the geometry is
+   adjusted here so it fills the row under the label. */
+.miniapp-widget__select-input {
+  width: 100%;
+  padding: 6px 10px;
+  font-size: 13px;
+}
+
+/* Checklist rows: a wrapping flex list of checkbox + text pairs. The native
+   checkbox is kept (its checked state is platform-standard) — no custom
+   toggle chrome is introduced for what is a plain multi-select. */
+.miniapp-widget__checklist {
+  overflow-y: auto;
+}
+
+.miniapp-widget__check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 20px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+/* Gauge widget: label above a horizontal bar + numeric readout. The bar is
+   a plain div pair (track + fill); the fill's WIDTH and COLOUR are per-probe
+   runtime data (threshold band) — genuinely dynamic inline style, the same
+   case the styling canon permits for the badge. */
+.miniapp-widget__gauge {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.miniapp-widget__gauge-bar {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--color-border);
+  overflow: hidden;
+}
+
+.miniapp-widget__gauge-fill {
+  height: 100%;
+  border-radius: 4px;
+  background: var(--color-primary);
+}
+
+.miniapp-widget__gauge-value {
+  flex-shrink: 0;
+  min-width: 4ch;
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+
+/* Sparkline widget: label above an SVG bar row + latest-value readout. The
+   SVG stretches to the available width; bars carry per-sample threshold
+   colours via the `fill` attribute (runtime data, not a hardcoded class). */
+.miniapp-widget__sparkline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.miniapp-widget__sparkline-chart {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 32px;
+}
+
+.miniapp-widget__sparkline-value {
+  flex-shrink: 0;
+  min-width: 4ch;
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+
+/* Table widget: label above a compact read-only table. The card stretches
+   (`miniapp-widget--table` below) so the scroll container owns the extra
+   slot height; the compact typography mirrors `.env-snapshot-table` (small
+   uppercase headers, mono cells, hairline row separators). */
+.miniapp-widget--table {
+  justify-content: stretch;
+}
+
+.miniapp-widget--table .miniapp-widget__status {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.miniapp-widget__table {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+}
+
+.miniapp-widget__table-grid {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.miniapp-widget__table-th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 4px 8px;
+  text-align: left;
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-text-muted);
+  background: var(--color-surface);
+  border-bottom: 1px solid var(--color-border);
+  white-space: nowrap;
+}
+
+.miniapp-widget__table-th--actions {
+  width: 1%;
+}
+
+.miniapp-widget__table-row:hover {
+  background: color-mix(in srgb, var(--color-primary) 4%, transparent);
+}
+
+.miniapp-widget__table-td {
+  padding: 3px 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--color-border) 40%, transparent);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--color-text);
+  word-break: break-all;
+}
+
+.miniapp-widget__table-td--actions {
+  white-space: nowrap;
+}
+
+.miniapp-widget__table-td--actions .btn {
+  padding: 2px 6px;
+  font-size: 12px;
+}
+
+.miniapp-widget__table-td--actions .btn + .btn {
+  margin-left: 4px;
+}
+
+/* W5 log-viewer: label + clear button over a scrollable ANSI body. The body
+   reuses the shared `--console-*` tokens (see "Design tokens" in
+   docs/ui-conventions.md) so it themes identically to OutputPanel and the
+   runner's Console tab; AnsiText's own `--ansi-*`/`--console-*` reads stay
+   correct on top of it. Like the table card, the card stretches so the log
+   body owns the remaining slot height. */
+.miniapp-widget--log {
+  justify-content: stretch;
+}
+
+.miniapp-widget--log .miniapp-widget__status {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.miniapp-widget__log-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+}
+
+.miniapp-widget__log-clear {
+  padding: 2px 6px;
+  font-size: 12px;
+}
+
+.miniapp-widget__log {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px 8px;
+  border: 1px solid var(--console-border);
+  border-radius: 6px;
+  background: var(--console-bg);
+  color: var(--console-text);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.miniapp-widget__log-line {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.miniapp-widget__log-empty {
+  color: var(--console-placeholder);
+}
+
+/* W5 link: label over a full-width `.btn--view` that opens the resolved URL.
+   The URL text truncates instead of wrapping — a long template must not
+   stretch the compact 40px-minimum card. */
+.miniapp-widget__link {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+
+.miniapp-widget__link-button {
+  width: 100%;
+  min-width: 0;
+}
+
+.miniapp-widget__link-button span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* ---- Mini-App runner tabs (Interface / Console) -------------------------- */

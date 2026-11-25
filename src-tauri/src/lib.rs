@@ -355,6 +355,8 @@ pub fn run() {
             commands::save_miniapp,
             commands::delete_miniapp,
             commands::run_miniapp_status_probe,
+            commands::run_miniapp_http_probe,
+            commands::miniapp_notify,
             commands::open_miniapp_window,
             crate::platform::miniapp_window::get_miniapp_window_id,
             crate::platform::miniapp_window::list_open_miniapp_windows,

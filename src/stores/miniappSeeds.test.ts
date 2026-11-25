@@ -39,6 +39,13 @@ describe("buildMiniAppSeedsForPlatform", () => {
             expect(widget.source.script.length).toBeGreaterThan(0);
           }
         }
+        // The W2 numeric widgets poll through the same StatusSource shape.
+        if (widget.kind === "gauge" || widget.kind === "sparkline") {
+          expect(widget.source.kind).toBe("inline");
+          if (widget.source.kind === "inline") {
+            expect(widget.source.script.length).toBeGreaterThan(0);
+          }
+        }
         if (widget.kind === "button") {
           expect(widget.action.kind).toBe("inline");
           if (widget.action.kind === "inline") {

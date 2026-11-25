@@ -236,7 +236,12 @@ fn scan_name(bytes: &[u8], start: usize) -> usize {
     i += 1;
     while i < bytes.len() {
         let c = bytes[i];
-        if c.is_ascii_alphanumeric() || c == b'_' {
+        // `.` is accepted INSIDE a name so the mini-app table widget's
+        // per-row variables (`${row.pid}`) resolve through this same
+        // grammar — the caller supplies them as dotted keys of the run's
+        // `values` map. A leading dot is still rejected (`is_name_start`
+        // above), and the inline-default split on `:` is unaffected.
+        if c.is_ascii_alphanumeric() || c == b'_' || c == b'.' {
             i += 1;
         } else {
             break;
@@ -350,6 +355,40 @@ mod tests {
         let t = template("greet ${who:friend}", &[], None, &env, &[]);
         let r = resolve(&t, &values).unwrap();
         assert_eq!(r.script, "greet alice");
+    }
+
+    #[test]
+    fn dotted_name_resolves_from_values() {
+        // Mini-app table row actions: the UI supplies per-row values as
+        // dotted `row.<column>` keys, and the SAME grammar resolves them.
+        let mut values = BTreeMap::new();
+        values.insert("row.pid".into(), "1234".into());
+        values.insert("row.name".into(), "firefox".into());
+        let env = empty_env();
+        let t = template("kill ${row.pid} # ${row.name}", &[], None, &env, &[]);
+        let r = resolve(&t, &values).unwrap();
+        assert_eq!(r.script, "kill 1234 # firefox");
+    }
+
+    #[test]
+    fn dotted_name_inline_default_still_works() {
+        let env = empty_env();
+        let t = template("kill ${row.pid:0}", &[], None, &env, &[]);
+        let r = resolve(&t, &BTreeMap::new()).unwrap();
+        assert_eq!(r.script, "kill 0");
+    }
+
+    #[test]
+    fn dotted_name_missing_value_is_missing_variable() {
+        // A typo'd column fails THIS action's run (MissingVariable), not
+        // the grammar — see the table widget's error contract.
+        let env = empty_env();
+        let t = template("kill ${row.nope}", &[], None, &env, &[]);
+        let err = resolve(&t, &BTreeMap::new()).unwrap_err();
+        match err {
+            ParseError::MissingVariable { name } => assert_eq!(name, "row.nope"),
+            other => panic!("expected MissingVariable, got {other:?}"),
+        }
     }
 
     #[test]

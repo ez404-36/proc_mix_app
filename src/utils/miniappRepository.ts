@@ -11,7 +11,9 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  MiniAppHttpSpec,
   MiniApp,
+  MiniAppNotifyConfig,
   MiniAppAction,
   MiniAppWidget,
   PanelSize,
@@ -23,6 +25,10 @@ import type {
   WidgetLayout,
   WidgetStyle,
 } from "../types";
+import {
+  mergeArtifactVariableSpecs,
+  type ArtifactSpecSource,
+} from "./miniappInlineCommand";
 import { isPlatform } from "../types";
 import {
   makeEnumGuard,
@@ -46,7 +52,11 @@ const isShell = makeEnumGuard<Shell>([
 
 /** Status-mapping modes the runner understands; an unknown value falls back
  * to `"raw"` so a malformed mapping never crashes the decoder. */
-const isStatusMode = makeEnumGuard<"raw" | "mapped">(["raw", "mapped"]);
+const isStatusMode = makeEnumGuard<"raw" | "mapped" | "numeric">([
+  "raw",
+  "mapped",
+  "numeric",
+]);
 
 /** Per-rule match strategies the poller understands; an unknown/absent value
  * falls back to `undefined` here (`applyStatusMapping` treats that as
@@ -56,6 +66,11 @@ const isMatchMode = makeEnumGuard<"exact" | "contains" | "regex">([
   "contains",
   "regex",
 ]);
+
+/** HTTP methods the kernel-side probe accepts; an unknown value decodes to
+ *  `"GET"` so a malformed record never crashes hydration (validation surfaces
+ *  the real problem in the editor instead). */
+const isHttpMethod = makeEnumGuard<"GET" | "POST">(["GET", "POST"]);
 
 /** Artifact variants the UI renders; an unknown value falls back to `"text"`. */
 const isArtifactVariant = makeEnumGuard<"path" | "text" | "secret">([
@@ -101,6 +116,11 @@ type ToggleStatus = NonNullable<
   Extract<MiniAppWidget, { kind: "toggle" }>["status"]
 >;
 
+/** Domain shape of a `status` widget's optional notify config (W5). */
+type StatusNotify = NonNullable<
+  Extract<MiniAppWidget, { kind: "status" }>["notify"]
+>;
+
 /**
  * Wire format that matches the Rust `MiniAppActionRecord` enum. It is a
  * single interface with `kind: string` (mirroring the `WorkflowNodeRecord`
@@ -119,6 +139,13 @@ export interface MiniAppActionRecord {
   env?: Record<string, string> | null;
   runAsAdmin?: boolean;
   variables?: VariableSpec[];
+  // `http` variant — the shared `MiniAppHttpSpec` fields, flattened onto the
+  // same interface (the `WorkflowNodeRecord` convention).
+  url?: string;
+  method?: string;
+  headers?: Record<string, string> | null;
+  body?: string | null;
+  intervalMs?: number | null;
 }
 
 /** Wire format matching the Rust `StatusSourceRecord` enum. */
@@ -128,6 +155,13 @@ export interface StatusSourceRecord {
   script?: string;
   shell?: string | null;
   variables?: VariableSpec[];
+  // `http` variant — the shared `MiniAppHttpSpec` fields, flattened onto the
+  // same interface (the `WorkflowNodeRecord` convention).
+  url?: string;
+  method?: string;
+  headers?: Record<string, string> | null;
+  body?: string | null;
+  intervalMs?: number | null;
 }
 
 /** Wire format matching the Rust `StatusRuleRecord` (`match_value` is
@@ -139,11 +173,38 @@ export interface StatusRuleRecord {
   color?: string | null;
 }
 
+/** Wire format matching the Rust `NumericThresholdRecord` — one lower bound
+ *  of a numeric mapping's colour bands. */
+export interface NumericThresholdRecord {
+  from: number;
+  color?: string | null;
+}
+
+/** Wire format matching the Rust `MiniAppTableColumnRecord` — one column
+ *  of a `table` widget. */
+export interface MiniAppTableColumnRecord {
+  name: string;
+  index: number;
+  title?: string | null;
+}
+
+/** Wire format matching the Rust `MiniAppTableRowActionRecord` — one
+ *  per-row action button of a `table` widget (always inline; the row's
+ *  `row.<column>` values reach the script via `variableValues`). */
+export interface MiniAppTableRowActionRecord {
+  label: string;
+  icon?: string | null;
+  script: string;
+  runAsAdmin?: boolean;
+  shell?: string | null;
+}
+
 /** Wire format matching the Rust `StatusMappingRecord`. */
 export interface StatusMappingRecord {
   field?: string | null;
   mode: string;
   rules?: StatusRuleRecord[] | null;
+  numericThresholds?: NumericThresholdRecord[] | null;
 }
 
 /** Wire format matching the Rust `ToggleStatusRecord` (the toggle widget's
@@ -154,6 +215,21 @@ export interface ToggleStatusRecord {
   mapping: StatusMappingRecord;
   /** Status value that means "switch is ON"; `null` when unconfigured. */
   onValue?: string | null;
+}
+
+/** Wire format matching the Rust `MiniAppNotifyRuleRecord` — one W5 notify
+ *  rule (the same match/matchMode pair as a mapping rule, without label). */
+export interface MiniAppNotifyRuleRecord {
+  match: string;
+  matchMode?: string | null;
+}
+
+/** Wire format matching the Rust `MiniAppNotifyConfigRecord` — the `status`
+ *  widget's optional system-notification rules plus title/body templates. */
+export interface MiniAppNotifyConfigRecord {
+  rules: MiniAppNotifyRuleRecord[];
+  title: string;
+  body: string;
 }
 
 /** Wire format matching the Rust `TextStyleRecord`. `color` is `T | null`
@@ -181,7 +257,8 @@ export interface WidgetStyleRecord {
  * mirroring `WorkflowNodeRecord`. `button` sets `action`; `toggle` sets
  * `onAction` / `offAction` / optional `status`; `status` sets `source` /
  * `intervalMs` / `mapping`; `artifact` sets `value` / `variant`; `text` sets
- * `content` / `style`.
+ * `content` / `style`; `table` sets `source` / `intervalMs` / `columns` /
+ * `rowActions` / optional `delimiter`.
  *
  * `layout` carries the canvas position/size. It is optional on the wire
  * because the Rust side may not emit it yet (the column is added in a
@@ -196,6 +273,11 @@ export interface MiniAppWidgetRecord {
   name?: string;
   icon?: string | null;
   action?: MiniAppActionRecord | null;
+  // `button` only: optional confirmation prompt shown before the action
+  // runs (`${name}` refs resolve at click time). Mirrors the Rust field's
+  // `#[serde(default, skip_serializing_if = "Option::is_none")]` — `None`
+  // is absent on the wire, so legacy rows decode with `undefined`.
+  confirm?: string | null;
   onAction?: MiniAppActionRecord | null;
   offAction?: MiniAppActionRecord | null;
   status?: ToggleStatusRecord | null;
@@ -206,11 +288,41 @@ export interface MiniAppWidgetRecord {
   variant?: string;
   persist?: boolean;
   content?: string;
+  // `slider` / `select` / `checklist` carry a target artifact name (the
+  // artifact widget the value is written into) plus, per kind, the numeric
+  // range (`slider`) or the option list (`select` / `checklist`).
+  targetArtifact?: string;
+  min?: number;
+  max?: number;
+  step?: number;
+  unit?: string | null;
+  options?: MiniAppOptionRecord[];
+  // `sparkline` only: how many recent values the session history keeps.
+  historyDepth?: number;
+  // `table` only: output columns, per-row actions, and the optional cell
+  // delimiter (absent/null = split on whitespace).
+  columns?: MiniAppTableColumnRecord[];
+  rowActions?: MiniAppTableRowActionRecord[];
+  delimiter?: string | null;
+  // `log-viewer` only: session buffer cap and autoscroll (W5).
+  maxLines?: number;
+  autoScroll?: boolean;
+  // `link` only: the URL template (supports `${name}` artifact refs).
+  url?: string;
+  // `status` only: optional system-notification rules (W5).
+  notify?: MiniAppNotifyConfigRecord | null;
   // `text` sends a `TextStyleRecord`; `button` / `toggle` send a
   // `WidgetStyleRecord`. Both share the wire key `style` because each
   // widget `kind` is a distinct Rust enum variant with its own `style`
   // field — this flattened TS interface just needs to accept either shape.
   style?: TextStyleRecord | WidgetStyleRecord | null;
+}
+
+/** One option in a `select` / `checklist` widget — mirrors the Rust
+ *  `MiniAppOptionRecord`. Both fields are plain required strings. */
+export interface MiniAppOptionRecord {
+  value: string;
+  label: string;
 }
 
 /**
@@ -230,6 +342,9 @@ export interface StatusProbeResultRecord {
   fields: Record<string, unknown>;
   returnValue: unknown | null;
   stdoutTail: string | null;
+  /** HTTP probes only: the response body exceeded the kernel-side 1 MiB cap
+   *  and was cut. Shell probes never set it (absent = not truncated). */
+  truncated?: boolean;
 }
 
 /**
@@ -263,6 +378,9 @@ function actionToRecord(a: MiniAppAction): MiniAppActionRecord {
   if (a.kind === "commandRef") {
     return { kind: "commandRef", commandId: a.commandId };
   }
+  if (a.kind === "http") {
+    return httpSpecToRecord(a);
+  }
   return {
     kind: "inline",
     name: a.name,
@@ -285,6 +403,9 @@ function actionToRecord(a: MiniAppAction): MiniAppActionRecord {
 function recordToAction(r: MiniAppActionRecord): MiniAppAction {
   if (r.kind === "commandRef") {
     return { kind: "commandRef", commandId: r.commandId ?? "" };
+  }
+  if (r.kind === "http") {
+    return recordToHttpSpec(r);
   }
   // "inline" — and the defensive fallback for any unrecognised kind: a
   // malformed action decodes to a no-op inline rather than crashing
@@ -318,6 +439,9 @@ function sourceToRecord(s: StatusSource): StatusSourceRecord {
   if (s.kind === "commandRef") {
     return { kind: "commandRef", commandId: s.commandId };
   }
+  if (s.kind === "http") {
+    return httpSpecToRecord(s);
+  }
   return {
     kind: "inline",
     script: s.script,
@@ -329,6 +453,9 @@ function sourceToRecord(s: StatusSource): StatusSourceRecord {
 function recordToSource(r: StatusSourceRecord): StatusSource {
   if (r.kind === "commandRef") {
     return { kind: "commandRef", commandId: r.commandId ?? "" };
+  }
+  if (r.kind === "http") {
+    return recordToHttpSpec(r);
   }
   const shellValue =
     r.shell !== null && r.shell !== undefined && isShell(r.shell)
@@ -344,6 +471,47 @@ function recordToSource(r: StatusSourceRecord): StatusSource {
       r.variables.length > 0
         ? r.variables
         : undefined,
+  };
+}
+
+/**
+ * Encode the shared `MiniAppHttpSpec` fields for the `http` variant of either
+ * discriminated union (`MiniAppAction` / `StatusSource`). Optional fields
+ * collapse to `null` per the wire convention; `method` is a plain literal.
+ */
+function httpSpecToRecord(
+  spec: MiniAppHttpSpec,
+): MiniAppActionRecord & StatusSourceRecord {
+  return {
+    kind: "http",
+    url: spec.url,
+    method: spec.method,
+    headers: undefToNull(spec.headers),
+    body: undefToNull(spec.body),
+    intervalMs: undefToNull(spec.intervalMs),
+  };
+}
+
+/**
+ * Decode the `http` variant of either wire record into the shared domain
+ * shape. A malformed `method` falls back to `"GET"` (see the guard above); an
+ * absent `url` decodes to the empty string so validation reports a
+ * repairable `urlRequired` issue instead of the decoder crashing.
+ */
+function recordToHttpSpec(
+  r: MiniAppActionRecord | StatusSourceRecord,
+): Extract<MiniAppAction, { kind: "http" }> {
+  const method =
+    r.method !== undefined && r.method !== null && isHttpMethod(r.method)
+      ? r.method
+      : "GET";
+  return {
+    kind: "http",
+    url: r.url ?? "",
+    method,
+    headers: nullToUndef(r.headers),
+    body: nullToUndef(r.body),
+    intervalMs: nullToUndef(r.intervalMs),
   };
 }
 
@@ -374,6 +542,12 @@ function mappingToRecord(m: StatusMapping): StatusMappingRecord {
     field: undefToNull(m.field),
     mode: m.mode,
     rules: m.rules ? m.rules.map(ruleToRecord) : null,
+    numericThresholds: m.numericThresholds
+      ? m.numericThresholds.map((threshold) => ({
+          from: threshold.from,
+          color: undefToNull(threshold.color),
+        }))
+      : null,
   };
 }
 
@@ -382,6 +556,14 @@ function recordToMapping(r: StatusMappingRecord): StatusMapping {
     field: nullToUndef(r.field),
     mode: isStatusMode(r.mode) ? r.mode : "raw",
     rules: r.rules ? r.rules.map(recordToRule) : undefined,
+    numericThresholds: r.numericThresholds
+      ? r.numericThresholds
+          .filter((threshold) => Number.isFinite(threshold.from))
+          .map((threshold) => ({
+            from: threshold.from,
+            color: nullToUndef(threshold.color),
+          }))
+      : undefined,
   };
 }
 
@@ -404,6 +586,46 @@ function recordToToggleStatus(r: ToggleStatusRecord): ToggleStatus {
 }
 
 /**
+ * Encode a `status` widget's notify config. Rules keep their author's
+ * match/matchMode verbatim; `matchMode` collapses to `null` when absent so
+ * the Rust `Option<MatchMode>` decodes to `None` (the poller then treats it
+ * as `"exact"`, the pre-W2 default).
+ */
+function notifyToRecord(n: StatusNotify): MiniAppNotifyConfigRecord {
+  return {
+    rules: n.rules.map((rule) => ({
+      match: rule.match,
+      matchMode: undefToNull(rule.matchMode),
+    })),
+    title: n.title,
+    body: n.body,
+  };
+}
+
+/**
+ * Decode a notify config defensively: an unknown `matchMode` falls back to
+ * `undefined` (`"exact"` at evaluation time) and a non-array `rules` collapses
+ * to `[]` rather than crashing hydration — the editor surfaces real problems
+ * through validation instead.
+ */
+function recordToNotify(r: MiniAppNotifyConfigRecord): StatusNotify {
+  return {
+    rules: (Array.isArray(r.rules) ? r.rules : []).map((rule) => {
+      const matchMode = rule.matchMode;
+      return {
+        match: rule.match,
+        matchMode:
+          matchMode !== null && matchMode !== undefined && isMatchMode(matchMode)
+            ? matchMode
+            : undefined,
+      };
+    }),
+    title: r.title,
+    body: r.body,
+  };
+}
+
+/**
  * Kind-appropriate canvas layout used when a wire record carries no `layout`
  * (legacy rows persisted before the canvas editor, or a Rust side that has
  * not yet learned the column). Sizes mirror the editor's `makeWidget`
@@ -422,6 +644,20 @@ function defaultWidgetLayout(kind: string): WidgetLayout {
       return { x: 16, y: 16, w: 200, h: 56 };
     case "text":
       return { x: 16, y: 16, w: 200, h: 40 };
+    case "slider":
+    case "select":
+      return { x: 16, y: 16, w: 180, h: 48 };
+    case "checklist":
+      return { x: 16, y: 16, w: 180, h: 56 };
+    case "gauge":
+    case "sparkline":
+      return { x: 16, y: 16, w: 220, h: 64 };
+    case "table":
+      return { x: 16, y: 16, w: 280, h: 160 };
+    case "log-viewer":
+      return { x: 16, y: 16, w: 240, h: 120 };
+    case "link":
+      return { x: 16, y: 16, w: 160, h: 40 };
     default:
       return { x: 16, y: 16, w: 200, h: 60 };
   }
@@ -466,6 +702,13 @@ function recordToTextStyle(
   };
 }
 
+/** Wire numbers for the slider range may be absent (older/newer builds) or
+ *  non-finite (corrupt data); collapse both to the caller's fallback so the
+ *  hydrated widget always carries concrete finite numbers. */
+function finiteOr(value: number | undefined, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
 function widgetStyleToRecord(s: WidgetStyle): WidgetStyleRecord {
   return {
     color: undefToNull(s.color),
@@ -493,6 +736,63 @@ function recordToWidgetStyle(
   };
 }
 
+/** Encode a `table` widget's columns for the wire. `title` collapses to
+ *  `null` when absent (the renderer falls back to the column `name`). */
+function tableColumnsToRecord(
+  columns: Extract<MiniAppWidget, { kind: "table" }>["columns"],
+): MiniAppTableColumnRecord[] {
+  return columns.map((column) => ({
+    name: column.name,
+    index: column.index,
+    title: undefToNull(column.title),
+  }));
+}
+
+/** Decode wire columns defensively: a non-finite `index` (corrupt data)
+ *  collapses to `0` so the hydrated column always picks a concrete cell. */
+function recordToTableColumns(
+  columns: MiniAppTableColumnRecord[] | undefined,
+): Extract<MiniAppWidget, { kind: "table" }>["columns"] {
+  return (columns ?? []).map((column) => ({
+    name: column.name,
+    index: finiteOr(column.index, 0),
+    title: nullToUndef(column.title),
+  }));
+}
+
+/** Encode a `table` widget's row actions for the wire. `runAsAdmin` is a
+ *  plain bool on the Rust side, so it is always sent (same rule as
+ *  {@link actionToRecord}). */
+function rowActionsToRecord(
+  actions: Extract<MiniAppWidget, { kind: "table" }>["rowActions"],
+): MiniAppTableRowActionRecord[] {
+  return actions.map((action) => ({
+    label: action.label,
+    icon: undefToNull(action.icon),
+    script: action.script,
+    runAsAdmin: action.runAsAdmin ?? false,
+    shell: undefToNull(action.shell),
+  }));
+}
+
+/** Decode wire row actions defensively: an unknown shell value falls back
+ *  to `undefined` (the executor picks its per-platform default), mirroring
+ *  {@link recordToAction}. */
+function recordToRowActions(
+  actions: MiniAppTableRowActionRecord[] | undefined,
+): Extract<MiniAppWidget, { kind: "table" }>["rowActions"] {
+  return (actions ?? []).map((action) => ({
+    label: action.label,
+    icon: nullToUndef(action.icon),
+    script: action.script,
+    runAsAdmin: action.runAsAdmin ?? false,
+    shell:
+      action.shell !== null && action.shell !== undefined && isShell(action.shell)
+        ? action.shell
+        : undefined,
+  }));
+}
+
 function widgetToRecord(w: MiniAppWidget): MiniAppWidgetRecord {
   switch (w.kind) {
     case "button":
@@ -503,6 +803,7 @@ function widgetToRecord(w: MiniAppWidget): MiniAppWidgetRecord {
         label: w.label,
         icon: undefToNull(w.icon),
         action: actionToRecord(w.action),
+        confirm: undefToNull(w.confirm),
         style: w.style ? widgetStyleToRecord(w.style) : null,
       };
     case "toggle":
@@ -525,6 +826,7 @@ function widgetToRecord(w: MiniAppWidget): MiniAppWidgetRecord {
         source: sourceToRecord(w.source),
         intervalMs: w.intervalMs,
         mapping: mappingToRecord(w.mapping),
+        notify: w.notify ? notifyToRecord(w.notify) : null,
       };
     case "artifact":
       return {
@@ -546,6 +848,87 @@ function widgetToRecord(w: MiniAppWidget): MiniAppWidgetRecord {
         content: w.content,
         style: textStyleToRecord(w.style),
       };
+    case "slider":
+      return {
+        kind: "slider",
+        id: w.id,
+        layout: w.layout,
+        label: w.label,
+        targetArtifact: w.targetArtifact,
+        min: w.min,
+        max: w.max,
+        step: w.step,
+        unit: undefToNull(w.unit),
+      };
+    case "select":
+    case "checklist":
+      return {
+        kind: w.kind,
+        id: w.id,
+        layout: w.layout,
+        label: w.label,
+        targetArtifact: w.targetArtifact,
+        options: w.options.map((option) => ({
+          value: option.value,
+          label: option.label,
+        })),
+      };
+    case "gauge":
+      return {
+        kind: "gauge",
+        id: w.id,
+        layout: w.layout,
+        label: w.label,
+        source: sourceToRecord(w.source),
+        intervalMs: w.intervalMs,
+        mapping: mappingToRecord(w.mapping),
+        min: w.min,
+        max: w.max,
+        unit: undefToNull(w.unit),
+      };
+    case "sparkline":
+      return {
+        kind: "sparkline",
+        id: w.id,
+        layout: w.layout,
+        label: w.label,
+        source: sourceToRecord(w.source),
+        intervalMs: w.intervalMs,
+        mapping: mappingToRecord(w.mapping),
+        historyDepth: w.historyDepth,
+        unit: undefToNull(w.unit),
+      };
+    case "table":
+      return {
+        kind: "table",
+        id: w.id,
+        layout: w.layout,
+        label: w.label,
+        source: sourceToRecord(w.source),
+        intervalMs: w.intervalMs,
+        columns: tableColumnsToRecord(w.columns),
+        rowActions: rowActionsToRecord(w.rowActions),
+        delimiter: undefToNull(w.delimiter),
+      };
+    case "log-viewer":
+      return {
+        kind: "log-viewer",
+        id: w.id,
+        layout: w.layout,
+        label: w.label,
+        source: sourceToRecord(w.source),
+        intervalMs: w.intervalMs,
+        maxLines: w.maxLines,
+        autoScroll: w.autoScroll,
+      };
+    case "link":
+      return {
+        kind: "link",
+        id: w.id,
+        layout: w.layout,
+        label: w.label,
+        url: w.url,
+      };
   }
 }
 
@@ -562,6 +945,7 @@ function recordToWidget(r: MiniAppWidgetRecord): MiniAppWidget {
         action: r.action
           ? recordToAction(r.action)
           : { kind: "commandRef", commandId: "" },
+        confirm: nullToUndef(r.confirm),
         style: recordToWidgetStyle(r.style),
       };
     case "toggle":
@@ -590,6 +974,7 @@ function recordToWidget(r: MiniAppWidgetRecord): MiniAppWidget {
           : { kind: "commandRef", commandId: "" },
         intervalMs: r.intervalMs ?? 0,
         mapping: r.mapping ? recordToMapping(r.mapping) : { mode: "raw" },
+        notify: r.notify ? recordToNotify(r.notify) : undefined,
       };
     case "artifact":
       return {
@@ -613,6 +998,95 @@ function recordToWidget(r: MiniAppWidgetRecord): MiniAppWidget {
         label: r.label,
         content: r.content ?? "",
         style: recordToTextStyle(r.style),
+      };
+    case "slider":
+      return {
+        kind: "slider",
+        id: r.id,
+        layout,
+        label: r.label,
+        targetArtifact: r.targetArtifact ?? "",
+        min: finiteOr(r.min, 0),
+        max: finiteOr(r.max, 100),
+        step: finiteOr(r.step, 1),
+        unit: nullToUndef(r.unit),
+      };
+    case "select":
+    case "checklist":
+      return {
+        kind: r.kind === "checklist" ? "checklist" : "select",
+        id: r.id,
+        layout,
+        label: r.label,
+        targetArtifact: r.targetArtifact ?? "",
+        options: (r.options ?? []).map((option) => ({
+          value: option.value,
+          label: option.label,
+        })),
+      };
+    case "gauge":
+      return {
+        kind: "gauge",
+        id: r.id,
+        layout,
+        label: r.label,
+        source: r.source
+          ? recordToSource(r.source)
+          : { kind: "commandRef", commandId: "" },
+        intervalMs: r.intervalMs ?? 0,
+        mapping: r.mapping ? recordToMapping(r.mapping) : { mode: "numeric" },
+        min: finiteOr(r.min, 0),
+        max: finiteOr(r.max, 100),
+        unit: nullToUndef(r.unit),
+      };
+    case "sparkline":
+      return {
+        kind: "sparkline",
+        id: r.id,
+        layout,
+        label: r.label,
+        source: r.source
+          ? recordToSource(r.source)
+          : { kind: "commandRef", commandId: "" },
+        intervalMs: r.intervalMs ?? 0,
+        mapping: r.mapping ? recordToMapping(r.mapping) : { mode: "numeric" },
+        historyDepth: finiteOr(r.historyDepth, 30),
+        unit: nullToUndef(r.unit),
+      };
+    case "table":
+      return {
+        kind: "table",
+        id: r.id,
+        layout,
+        label: r.label,
+        source: r.source
+          ? recordToSource(r.source)
+          : { kind: "commandRef", commandId: "" },
+        intervalMs: r.intervalMs ?? 0,
+        columns: recordToTableColumns(r.columns),
+        rowActions: recordToRowActions(r.rowActions),
+        delimiter: nullToUndef(r.delimiter),
+      };
+    case "log-viewer":
+      return {
+        kind: "log-viewer",
+        id: r.id,
+        layout,
+        label: r.label,
+        source: r.source
+          ? recordToSource(r.source)
+          : { kind: "commandRef", commandId: "" },
+        intervalMs: r.intervalMs ?? 0,
+        maxLines: finiteOr(r.maxLines, 100),
+        autoScroll: r.autoScroll ?? true,
+      };
+    case "link":
+      return {
+        kind: "link",
+        id: r.id,
+        layout,
+        label: r.label,
+        url: r.url ?? "",
       };
     default:
       // Unknown widget kind — fall back to a minimal artifact so a malformed
@@ -744,16 +1218,109 @@ export async function deleteMiniAppInDb(id: string): Promise<void> {
  * to the Rust handler's `#[serde(default)]` empty map (mirroring the
  * `omitWhenUndefined` convention used for inline-script variables).
  *
- * @param source the status source (library command by id, or an inline script).
+ * @param source the status source (library command by id, an inline script,
+ *   or an http request — dispatched to `run_miniapp_http_probe`).
  * @param variableValues optional `${var}` resolutions for the probe run.
  */
 export async function runStatusProbe(
   source: StatusSource,
   variableValues?: Record<string, string>,
 ): Promise<StatusProbeResultRecord> {
+  // HTTP sources NEVER run through the shell executor or the renderer's
+  // `fetch` — they dispatch to the kernel-side probe command, which performs
+  // the substitution and the request itself (see `run_miniapp_http_probe`).
+  if (source.kind === "http") {
+    return invokeHttpProbe(
+      {
+        url: source.url,
+        method: source.method,
+        headers: source.headers,
+        body: source.body,
+        intervalMs: source.intervalMs,
+      },
+      variableValues,
+    );
+  }
   return invoke<StatusProbeResultRecord>("run_miniapp_status_probe", {
     input: {
       source: sourceToRecord(source),
+      ...omitWhenUndefined("variableValues", variableValues),
+    },
+  });
+}
+
+/**
+ * Run a widget ACTION's HTTP request headlessly via the same kernel command
+ * the status poller uses (`run_miniapp_http_probe`). Buttons / toggles with an
+ * `http` action fire webhooks and API calls without spawning a shell — still
+ * no `fetch` from the renderer: this is the single IPC boundary for HTTP
+ * execution, shared with {@link runStatusProbe}'s http dispatch.
+ *
+ * The command returns the same probe shape (the response body in
+ * `returnValue`, `statusCode` / `durationMs` in `fields`); widget actions
+ * only care that the request settled — the result is returned for callers
+ * that want to inspect it.
+ *
+ * @param spec the action's HTTP request template (`${name}` substituted
+ *   kernel-side).
+ * @param variableValues optional artifact values for the substitution.
+ */
+export async function runMiniAppHttpAction(
+  spec: MiniAppHttpSpec,
+  variableValues?: Record<string, string>,
+): Promise<StatusProbeResultRecord> {
+  return invokeHttpProbe(spec, variableValues);
+}
+
+/**
+ * Fire a mini-app system notification via the kernel command
+ * (`miniapp_notify`). The renderer never touches the OS notification API —
+ * the same "Rust owns system calls" boundary as `openPath` / sound playback:
+ * Rust resolves the `${name}` templates in `title` / `body` through the same
+ * `core/parser.rs` the executor uses, redacts secret artifact values, and
+ * shows the notification through the existing `NotificationExt` path.
+ *
+ * `artifactSpecs` is the panel's artifact list: a `secret`-variant artifact
+ * becomes a `sensitive` variable spec, which is what puts its value into the
+ * kernel-side redaction set. Called by the status poller on a notify-rule
+ * transition — never from widget code directly.
+ *
+ * @param config the notify rules plus title/body templates.
+ * @param variableValues current artifact values for `${name}` resolution.
+ * @param artifactSpecs the panel's artifacts (secret → sensitive spec).
+ */
+export async function sendMiniAppNotification(
+  config: MiniAppNotifyConfig,
+  variableValues: Readonly<Record<string, string>>,
+  artifactSpecs: ReadonlyArray<ArtifactSpecSource>,
+): Promise<void> {
+  await invoke("miniapp_notify", {
+    input: {
+      title: config.title,
+      body: config.body,
+      ...omitWhenUndefined("variableValues", { ...variableValues }),
+      variables: mergeArtifactVariableSpecs(undefined, artifactSpecs),
+    },
+  });
+}
+
+/** Shared IPC invocation for both http entry points above. Optional fields
+ *  collapse to `null` per the wire convention; `variableValues` is omitted
+ *  when absent so it maps to the Rust handler's `#[serde(default)]` empty
+ *  map. */
+async function invokeHttpProbe(
+  spec: MiniAppHttpSpec,
+  variableValues?: Record<string, string>,
+): Promise<StatusProbeResultRecord> {
+  return invoke<StatusProbeResultRecord>("run_miniapp_http_probe", {
+    input: {
+      probe: {
+        url: spec.url,
+        method: spec.method,
+        headers: undefToNull(spec.headers),
+        body: undefToNull(spec.body),
+        intervalMs: undefToNull(spec.intervalMs),
+      },
       ...omitWhenUndefined("variableValues", variableValues),
     },
   });

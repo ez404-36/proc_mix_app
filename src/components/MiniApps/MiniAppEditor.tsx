@@ -31,6 +31,7 @@ import type {
   MiniApp,
   MiniAppAction,
   MiniAppWidget,
+  MiniAppHttpSpec,
   PanelSize,
   Shell,
   StatusMapping,
@@ -48,8 +49,24 @@ import {
   FIELD_ARTIFACT_NAME,
   FIELD_ARTIFACT_PERSIST,
   FIELD_ARTIFACT_VALUE,
+  FIELD_CONFIRM,
   FIELD_LABEL,
+  FIELD_COLUMNS,
+  FIELD_OPTIONS,
+  FIELD_GAUGE_MAX,
+  FIELD_GAUGE_MIN,
+  FIELD_HISTORY_DEPTH,
+  FIELD_MAX_LINES,
+  FIELD_ROW_ACTIONS,
+  FIELD_SLIDER_MAX,
+  FIELD_SLIDER_MIN,
+  FIELD_SLIDER_STEP,
   FIELD_TEXT_CONTENT,
+  FIELD_TARGET_ARTIFACT,
+  FIELD_URL,
+  LOG_MAX_LINES_MAX,
+  LOG_MAX_LINES_MIN,
+  TABLE_ROW_ACTIONS_MAX,
   findIssue,
   hasWidgetIssue,
   validateMiniApp,
@@ -64,6 +81,7 @@ import { ToggleSwitch } from "../ToggleSwitch";
 import {
   ArrowLeftIcon,
   CancelIcon,
+  CheckIcon,
   CopyIcon,
   FileIcon,
   InfoIcon,
@@ -108,6 +126,16 @@ const SHELL_OPTIONS: ReadonlyArray<DropdownOption> = SHELLS.map((sh) => ({
   label: sh,
 }));
 
+/** HTTP methods the kernel-side probe accepts, in display order. */
+const HTTP_METHODS: readonly MiniAppHttpSpec["method"][] = ["GET", "POST"];
+
+const HTTP_METHOD_OPTIONS: ReadonlyArray<DropdownOption> = HTTP_METHODS.map(
+  (method) => ({
+    value: method,
+    label: method,
+  }),
+);
+
 /** Default poll interval (ms) for a fresh status/toggle-status config. */
 const DEFAULT_INTERVAL_MS = 5000;
 
@@ -148,6 +176,17 @@ const MIN_WIDGET_H_BY_KIND: Record<MiniAppWidget["kind"], number> = {
   status: MIN_WIDGET_H,
   artifact: MIN_WIDGET_H,
   text: MIN_WIDGET_H,
+  slider: 48,
+  select: 48,
+  checklist: 56,
+  gauge: 64,
+  sparkline: 64,
+  // Label + column headers + ~2 compact rows; the table body scrolls.
+  table: 96,
+  // Label + the scrollable log body (which owns the remaining height); the
+  // same reasoning as the table floor.
+  "log-viewer": 96,
+  link: MIN_WIDGET_H,
 };
 
 function minWidgetHeightFor(kind: MiniAppWidget["kind"]): number {
@@ -168,7 +207,29 @@ const WIDGET_KINDS: readonly MiniAppWidget["kind"][] = [
   "status",
   "artifact",
   "text",
+  "slider",
+  "select",
+  "checklist",
+  "gauge",
+  "sparkline",
+  "table",
+  "log-viewer",
+  "link",
 ];
+
+// Compile-time palette exhaustiveness: the palette array above is NOT
+// type-checked against the widget union (any `kind[]` accepts a subset), and
+// a kind missing from it silently disappears from the author UI — exactly the
+// regression that shipped with the W5 widgets. This assertion turns a
+// missing palette entry into a build error in THIS file.
+type PaletteCoversAllKinds = Exclude<
+  MiniAppWidget["kind"],
+  (typeof WIDGET_KINDS)[number]
+> extends never
+  ? true
+  : never;
+const _paletteCoversAllKinds: PaletteCoversAllKinds = true;
+void _paletteCoversAllKinds;
 
 /**
  * Theme-token colour choices offered for a text widget. Shares the same
@@ -315,6 +376,97 @@ function makeWidget(kind: MiniAppWidget["kind"]): MiniAppWidget {
         content: "",
         // `color` omitted — undefined means the default text colour.
         style: { fontSize: 14, bold: false, italic: false, align: "left" },
+      };
+    case "slider":
+      return {
+        id,
+        kind: "slider",
+        layout: { x: 16, y: 16, w: 180, h: 48 },
+        label: "",
+        targetArtifact: "",
+        min: 0,
+        max: 100,
+        step: 1,
+        // `unit` omitted — undefined means no unit suffix.
+      };
+    case "select":
+      return {
+        id,
+        kind: "select",
+        layout: { x: 16, y: 16, w: 180, h: 48 },
+        label: "",
+        targetArtifact: "",
+        // One blank row so the author immediately sees the option inputs
+        // (validation flags it until a label is typed).
+        options: [{ value: "", label: "" }],
+      };
+    case "checklist":
+      return {
+        id,
+        kind: "checklist",
+        layout: { x: 16, y: 16, w: 180, h: 56 },
+        label: "",
+        targetArtifact: "",
+        options: [{ value: "", label: "" }],
+      };
+    case "gauge":
+      return {
+        id,
+        kind: "gauge",
+        layout: { x: 16, y: 16, w: 220, h: 64 },
+        label: "",
+        source: { kind: "commandRef", commandId: "" },
+        intervalMs: DEFAULT_INTERVAL_MS,
+        mapping: { mode: "numeric" },
+        min: 0,
+        max: 100,
+        // `unit` omitted — undefined means no unit suffix.
+      };
+    case "sparkline":
+      return {
+        id,
+        kind: "sparkline",
+        layout: { x: 16, y: 16, w: 220, h: 64 },
+        label: "",
+        source: { kind: "commandRef", commandId: "" },
+        intervalMs: DEFAULT_INTERVAL_MS,
+        mapping: { mode: "numeric" },
+        historyDepth: 30,
+        // `unit` omitted — undefined means no unit suffix.
+      };
+    case "table":
+      return {
+        id,
+        kind: "table",
+        layout: { x: 16, y: 16, w: 280, h: 160 },
+        label: "",
+        source: { kind: "commandRef", commandId: "" },
+        intervalMs: DEFAULT_INTERVAL_MS,
+        // One blank row so the author immediately sees the column inputs
+        // (validation flags it until a name is typed). Actions start empty —
+        // adding one is an explicit choice.
+        columns: [{ name: "", index: 0 }],
+        rowActions: [],
+        // `delimiter` omitted — undefined means split on whitespace.
+      };
+    case "log-viewer":
+      return {
+        id,
+        kind: "log-viewer",
+        layout: { x: 16, y: 16, w: 240, h: 120 },
+        label: "",
+        source: { kind: "commandRef", commandId: "" },
+        intervalMs: DEFAULT_INTERVAL_MS,
+        maxLines: 100,
+        autoScroll: true,
+      };
+    case "link":
+      return {
+        id,
+        kind: "link",
+        layout: { x: 16, y: 16, w: 160, h: 40 },
+        label: "",
+        url: "",
       };
   }
 }
@@ -1890,10 +2042,19 @@ function PropertiesPanel({
     );
   }
 
-  // Only toggle + status widgets carry a status probe / mapping; buttons and
-  // artifacts must not show empty Status / Mapping sections.
+  // Status-bearing widgets carry a status probe / mapping; buttons,
+  // artifacts, and value controls must not show empty Status / Mapping
+  // sections.
   const hasStatus =
-    selectedWidget.kind === "status" || selectedWidget.kind === "toggle";
+    selectedWidget.kind === "status" ||
+    selectedWidget.kind === "toggle" ||
+    selectedWidget.kind === "gauge" ||
+    selectedWidget.kind === "sparkline" ||
+    selectedWidget.kind === "table";
+  // W5 notify rules exist only on the dedicated status widget. Toggle-backed
+  // status probes deliberately do not get one — a switch flipping is its own
+  // feedback; the rules target "alert me when the indicator changes" panels.
+  const hasNotify = selectedWidget.kind === "status";
   const onChangeWidget = (
     updater: (w: MiniAppWidget) => MiniAppWidget,
     historyKey?: string,
@@ -1941,6 +2102,22 @@ function PropertiesPanel({
           <CollapsibleSection title={t("miniapps.editor.section.mapping")}>
             <WidgetForm
               section="mapping"
+              widget={selectedWidget}
+              commandOptions={commandOptions}
+              artifactNames={artifactNames}
+              issues={widgetIssues}
+              onChange={onChangeWidget}
+            />
+          </CollapsibleSection>
+        ) : null}
+
+        {hasNotify ? (
+          <CollapsibleSection
+            title={t("miniapps.editor.section.notify")}
+            defaultOpen={false}
+          >
+            <WidgetForm
+              section="notify"
               widget={selectedWidget}
               commandOptions={commandOptions}
               artifactNames={artifactNames}
@@ -2112,7 +2289,8 @@ function NumberField({
 }: {
   label: string;
   value: number;
-  min: number;
+  /** Inclusive lower bound. Omitted for unbounded fields (slider range). */
+  min?: number;
   /** Inclusive upper bound. Omitted for unbounded fields (the panel size). */
   max?: number;
   onChange: (value: number) => void;
@@ -2129,10 +2307,18 @@ function NumberField({
         onChange={(e) => {
           const parsed = Number.parseInt(e.target.value, 10);
           if (!Number.isFinite(parsed)) {
-            onChange(min);
+            if (min !== undefined) onChange(min);
             return;
           }
-          onChange(max === undefined ? Math.max(min, parsed) : clamp(parsed, min, max));
+          if (min !== undefined && max !== undefined) {
+            onChange(clamp(parsed, min, max));
+          } else if (min !== undefined) {
+            onChange(Math.max(min, parsed));
+          } else if (max !== undefined) {
+            onChange(Math.min(max, parsed));
+          } else {
+            onChange(parsed);
+          }
         }}
       />
     </label>
@@ -2151,6 +2337,22 @@ function widgetKindGlyph(kind: MiniAppWidget["kind"]): ReactElement {
       return <span aria-hidden="true">⇄</span>;
     case "text":
       return <span aria-hidden="true">T</span>;
+    case "slider":
+      return <span aria-hidden="true">⇔</span>;
+    case "select":
+      return <span aria-hidden="true">▾</span>;
+    case "checklist":
+      return <CheckIcon />;
+    case "gauge":
+      return <span aria-hidden="true">▮</span>;
+    case "sparkline":
+      return <span aria-hidden="true">∿</span>;
+    case "table":
+      return <span aria-hidden="true">▦</span>;
+    case "log-viewer":
+      return <span aria-hidden="true">≣</span>;
+    case "link":
+      return <span aria-hidden="true">↗</span>;
   }
 }
 
@@ -2184,11 +2386,12 @@ function previewLabel(
  *  - `status`  — the probe source, its poll interval, and the toggle's
  *                `onValue`. Only toggles and status widgets have one.
  *  - `mapping` — the field/mode selector and the rule table.
+ *  - `notify`  — the status widget's optional system-notification rules (W5).
  *
  * A widget kind that owns nothing in a given section renders `null`; the
  * inspector only mounts the sections that can be non-empty.
  */
-type WidgetFormSection = "content" | "status" | "mapping";
+type WidgetFormSection = "content" | "status" | "mapping" | "notify";
 
 interface WidgetFormProps {
   section: WidgetFormSection;
@@ -2257,6 +2460,79 @@ function WidgetForm({
     case "text":
       return (
         <TextWidgetForm
+          section={section}
+          widget={widget}
+          artifactNames={artifactNames}
+          issues={issues}
+          onChange={onChange}
+        />
+      );
+    case "slider":
+      return (
+        <SliderWidgetForm
+          widget={widget}
+          artifactNames={artifactNames}
+          issues={issues}
+          onChange={onChange}
+        />
+      );
+    case "select":
+    case "checklist":
+      return (
+        <ChoiceWidgetForm
+          widget={widget}
+          artifactNames={artifactNames}
+          issues={issues}
+          onChange={onChange}
+        />
+      );
+    case "gauge":
+      return (
+        <GaugeWidgetForm
+          section={section}
+          widget={widget}
+          commandOptions={commandOptions}
+          artifactNames={artifactNames}
+          issues={issues}
+          onChange={onChange}
+        />
+      );
+    case "sparkline":
+      return (
+        <SparklineWidgetForm
+          section={section}
+          widget={widget}
+          commandOptions={commandOptions}
+          artifactNames={artifactNames}
+          issues={issues}
+          onChange={onChange}
+        />
+      );
+    case "table":
+      return (
+        <TableWidgetForm
+          section={section}
+          widget={widget}
+          commandOptions={commandOptions}
+          artifactNames={artifactNames}
+          issues={issues}
+          onChange={onChange}
+        />
+      );
+    case "log-viewer":
+      return (
+        <LogViewerForm
+          section={section}
+          widget={widget}
+          commandOptions={commandOptions}
+          artifactNames={artifactNames}
+          issues={issues}
+          onChange={onChange}
+        />
+      );
+    case "link":
+      return (
+        <LinkForm
           section={section}
           widget={widget}
           artifactNames={artifactNames}
@@ -2369,6 +2645,29 @@ function ButtonWidgetForm({
           }
         />
         <p className="form-hint">{t("miniapps.editor.buttonIconHint")}</p>
+      </div>
+      <div className="form-field">
+        <span className="form-field__label">
+          {t("miniapps.editor.confirmPrompt")}
+        </span>
+        <ArtifactRefInput
+          value={widget.confirm ?? ""}
+          onChange={(confirm) =>
+            onChange((w) =>
+              w.kind === "button"
+                ? { ...w, confirm: confirm === "" ? undefined : confirm }
+                : w,
+            )
+          }
+          artifactNames={artifactNames}
+          invalid={findIssue(issues, widget.id, FIELD_CONFIRM) !== undefined}
+          placeholder={t("miniapps.editor.confirmPromptPlaceholder")}
+          ariaLabel={t("miniapps.editor.confirmPrompt")}
+        />
+        <FieldHint
+          issue={findIssue(issues, widget.id, FIELD_CONFIRM)}
+          hint={t("miniapps.editor.confirmPromptHint")}
+        />
       </div>
       <ActionEditor
         labelKey="action"
@@ -2649,6 +2948,32 @@ function StatusWidgetForm({
     );
   }
 
+  if (section === "notify") {
+    return (
+      <NotifyEditor
+        notify={widget.notify}
+        issues={issues}
+        widgetId={widget.id}
+        artifactNames={artifactNames}
+        onChange={(notify) =>
+          onChange(
+            (w) => {
+              if (w.kind !== "status") return w;
+              if (notify === undefined) {
+                // Removing the config drops the key so the wire shape
+                // matches a status widget that never had notifications.
+                const { notify: _notify, ...rest } = w;
+                return rest;
+              }
+              return { ...w, notify };
+            },
+            `notify:${widget.id}`,
+          )
+        }
+      />
+    );
+  }
+
   // section === "status"
   return (
     <StatusConfigFields
@@ -2809,6 +3134,931 @@ function ArtifactWidgetForm({
         }
       />
     </>
+  );
+}
+
+/** Shared `targetArtifact` field for the value widgets (`slider`, `select`,
+ *  `checklist`): a plain identifier input (no `${}` references — it names an
+ *  artifact), validated against the panel's artifact names. */
+function TargetArtifactField({
+  value,
+  artifactNames,
+  issue,
+  onChange,
+}: {
+  widgetId: string;
+  value: string;
+  artifactNames: ReadonlyArray<string>;
+  issue: MiniAppValidationIssue | undefined;
+  onChange: (value: string) => void;
+}): ReactElement {
+  const { t } = useTranslation();
+  // A picker, not a free-text input: the value MUST reference an artifact
+  // widget on this panel, so offering the live artifact list removes the
+  // whole class of typo-driven validation errors. The searchable dropdown
+  // keeps panels with many artifacts navigable. A stale name carried by an
+  // import still renders (the Dropdown falls back to the raw value as its
+  // trigger text) and the validation issue below explains the fix.
+  const options = artifactNames.map((name) => ({ value: name, label: name }));
+  return (
+    <div className="form-field">
+      <span className="form-field__label">
+        {t("miniapps.editor.targetArtifact")}
+      </span>
+      <Dropdown
+        value={value}
+        options={options}
+        onChange={onChange}
+        ariaLabel={t("miniapps.editor.targetArtifact")}
+        searchable
+        searchPlaceholder={t("miniapps.editor.targetArtifact")}
+        placeholder={t("miniapps.editor.targetArtifactPlaceholder")}
+        disabled={artifactNames.length === 0}
+      />
+      {/* The explanation (and, when the name is typed but does not match any
+          artifact widget, the remediation) is shown even while the field is
+          invalid — that is exactly when the author needs it. */}
+      <FieldHint
+        issue={issue}
+        hint={
+          artifactNames.length === 0
+            ? t("miniapps.editor.targetArtifactNoArtifacts")
+            : t("miniapps.editor.targetArtifactHint")
+        }
+      />
+    </div>
+  );
+}
+
+function SliderWidgetForm({
+  widget,
+  artifactNames,
+  issues,
+  onChange,
+}: {
+  widget: Extract<MiniAppWidget, { kind: "slider" }>;
+  artifactNames: ReadonlyArray<string>;
+  issues: ReadonlyArray<MiniAppValidationIssue>;
+  onChange: (
+    updater: (w: MiniAppWidget) => MiniAppWidget,
+    historyKey?: string,
+  ) => void;
+}): ReactElement {
+  const { t } = useTranslation();
+  return (
+    <>
+      <LabelField
+        widgetId={widget.id}
+        value={widget.label}
+        artifactNames={artifactNames}
+        issue={findIssue(issues, widget.id, FIELD_LABEL)}
+        onChange={(label) =>
+          onChange(
+            (w) => (w.kind === "slider" ? { ...w, label } : w),
+            `label:${widget.id}`,
+          )
+        }
+      />
+      <TargetArtifactField
+        widgetId={widget.id}
+        value={widget.targetArtifact}
+        artifactNames={artifactNames}
+        issue={findIssue(issues, widget.id, FIELD_TARGET_ARTIFACT)}
+        onChange={(targetArtifact) =>
+          onChange(
+            (w) => (w.kind === "slider" ? { ...w, targetArtifact } : w),
+            `targetArtifact:${widget.id}`,
+          )
+        }
+      />
+      <div className="ma-editor__row">
+        <NumberField
+          label={t("miniapps.editor.slider.min")}
+          value={widget.min}
+          onChange={(min) =>
+            onChange((w) => (w.kind === "slider" ? { ...w, min } : w))
+          }
+        />
+        <NumberField
+          label={t("miniapps.editor.slider.max")}
+          value={widget.max}
+          onChange={(max) =>
+            onChange((w) => (w.kind === "slider" ? { ...w, max } : w))
+          }
+        />
+      </div>
+      <FieldHint
+        issue={
+          findIssue(issues, widget.id, FIELD_SLIDER_MAX) ??
+          findIssue(issues, widget.id, FIELD_SLIDER_MIN)
+        }
+        hint={t("miniapps.editor.slider.rangeHint")}
+      />
+      <div className="ma-editor__row">
+        <NumberField
+          label={t("miniapps.editor.slider.step")}
+          value={widget.step}
+          min={0}
+          onChange={(step) =>
+            onChange((w) => (w.kind === "slider" ? { ...w, step } : w))
+          }
+        />
+      </div>
+      <FieldHint
+        issue={findIssue(issues, widget.id, FIELD_SLIDER_STEP)}
+        hint={t("miniapps.editor.slider.stepHint")}
+      />
+      <div className="form-field">
+        <span className="form-field__label">
+          {t("miniapps.editor.slider.unit")}
+        </span>
+        <input
+          className="input"
+          type="text"
+          value={widget.unit ?? ""}
+          placeholder={t("miniapps.editor.slider.unitPlaceholder")}
+          aria-label={t("miniapps.editor.slider.unit")}
+          onChange={(e) =>
+            onChange(
+              (w) =>
+                w.kind === "slider"
+                  ? { ...w, unit: e.target.value || undefined }
+                  : w,
+              `sliderUnit:${widget.id}`,
+            )
+          }
+        />
+      </div>
+    </>
+  );
+}
+
+/**
+ * Shared form for `select` + `checklist`: they differ only in their runtime
+ * renderer (single choice vs multi), so the authoring surface — target
+ * artifact + the option list — is one component. The option rows mirror the
+ * mapping-rules table's pattern: per-row inputs, per-row validation (1-based
+ * index in the issue params), add/remove buttons.
+ */
+function ChoiceWidgetForm({
+  widget,
+  artifactNames,
+  issues,
+  onChange,
+}: {
+  widget: Extract<MiniAppWidget, { kind: "select" | "checklist" }>;
+  artifactNames: ReadonlyArray<string>;
+  issues: ReadonlyArray<MiniAppValidationIssue>;
+  onChange: (
+    updater: (w: MiniAppWidget) => MiniAppWidget,
+    historyKey?: string,
+  ) => void;
+}): ReactElement {
+  const { t } = useTranslation();
+  const options = widget.options;
+  const optionsIssue = findIssue(issues, widget.id, FIELD_OPTIONS);
+  // Rows whose label is empty get their own 1-based-row issue (same shape as
+  // the mapping rules) so the right row is highlighted, not all of them.
+  const invalidLabelRows = useMemo(() => {
+    const rows = new Set<number>();
+    for (const issue of issues) {
+      if (issue.widgetId !== widget.id) continue;
+      if (issue.field !== `${FIELD_OPTIONS}.label`) continue;
+      const index = Number.parseInt(issue.params?.index ?? "", 10);
+      if (Number.isFinite(index)) rows.add(index - 1);
+    }
+    return rows;
+  }, [issues, widget.id]);
+  // Same per-row shape for the comma-in-value rule — the right input must
+  // glow, not a generic list-level message the author has to hunt for.
+  const invalidValueRows = useMemo(() => {
+    const rows = new Set<number>();
+    for (const issue of issues) {
+      if (issue.widgetId !== widget.id) continue;
+      if (issue.field !== `${FIELD_OPTIONS}.value`) continue;
+      const index = Number.parseInt(issue.params?.index ?? "", 10);
+      if (Number.isFinite(index)) rows.add(index - 1);
+    }
+    return rows;
+  }, [issues, widget.id]);
+
+  const updateOption = (
+    index: number,
+    patch: Partial<{ value: string; label: string }>,
+    historyKey?: string,
+  ): void => {
+    onChange(
+      (w) =>
+        w.kind === "select" || w.kind === "checklist"
+          ? {
+              ...w,
+              options: w.options.map((option, i) =>
+                i === index ? { ...option, ...patch } : option,
+              ),
+            }
+          : w,
+      historyKey,
+    );
+  };
+
+  const removeOption = (index: number): void => {
+    onChange((w) =>
+      w.kind === "select" || w.kind === "checklist"
+        ? { ...w, options: w.options.filter((_, i) => i !== index) }
+        : w,
+    );
+  };
+
+  const addOption = (): void => {
+    onChange((w) =>
+      w.kind === "select" || w.kind === "checklist"
+        ? { ...w, options: [...w.options, { value: "", label: "" }] }
+        : w,
+    );
+  };
+
+  return (
+    <>
+      <LabelField
+        widgetId={widget.id}
+        value={widget.label}
+        artifactNames={artifactNames}
+        issue={findIssue(issues, widget.id, FIELD_LABEL)}
+        onChange={(label) =>
+          onChange(
+            (w) =>
+              w.kind === "select" || w.kind === "checklist"
+                ? { ...w, label }
+                : w,
+            `label:${widget.id}`,
+          )
+        }
+      />
+      <TargetArtifactField
+        widgetId={widget.id}
+        value={widget.targetArtifact}
+        artifactNames={artifactNames}
+        issue={findIssue(issues, widget.id, FIELD_TARGET_ARTIFACT)}
+        onChange={(targetArtifact) =>
+          onChange(
+            (w) =>
+              w.kind === "select" || w.kind === "checklist"
+                ? { ...w, targetArtifact }
+                : w,
+            `targetArtifact:${widget.id}`,
+          )
+        }
+      />
+      <div className="ma-editor__rules">
+        <span className="form-field__label">
+          {t("miniapps.editor.options")}
+        </span>
+        <p className="form-hint">{t("miniapps.editor.optionsHint")}</p>
+        {optionsIssue !== undefined ? (
+          <p className="form-hint ma-editor__field-error">
+            {t(optionsIssue.messageKey, optionsIssue.params)}
+          </p>
+        ) : null}
+        {options.map((option, index) => {
+          const labelInvalid = invalidLabelRows.has(index);
+          const valueInvalid = invalidValueRows.has(index);
+          return (
+            <div className="ma-editor__rule-row" key={index}>
+              <div className="ma-editor__rule">
+                <input
+                  className={`input${labelInvalid ? " input--error" : ""}`}
+                  type="text"
+                  value={option.label}
+                  aria-invalid={labelInvalid}
+                  placeholder={t("miniapps.editor.optionLabelPlaceholder")}
+                  aria-label={t("miniapps.editor.optionLabel")}
+                  onChange={(e) =>
+                    updateOption(
+                      index,
+                      { label: e.target.value },
+                      `optionLabel:${widget.id}:${index}`,
+                    )
+                  }
+                />
+                <input
+                  className={`input${valueInvalid ? " input--error" : ""}`}
+                  type="text"
+                  value={option.value}
+                  aria-invalid={valueInvalid}
+                  placeholder={t("miniapps.editor.optionValuePlaceholder")}
+                  aria-label={t("miniapps.editor.optionValue")}
+                  onChange={(e) =>
+                    updateOption(
+                      index,
+                      { value: e.target.value },
+                      `optionValue:${widget.id}:${index}`,
+                    )
+                  }
+                />
+                <button
+                  type="button"
+                  className="btn btn--danger btn--icon"
+                  onClick={() => removeOption(index)}
+                  aria-label={t("miniapps.editor.removeOption")}
+                  title={t("miniapps.editor.removeOption")}
+                >
+                  <TrashIcon />
+                </button>
+              </div>
+              {labelInvalid ? (
+                <p className="form-hint ma-editor__field-error">
+                  {t("miniapps.editor.validation.optionLabelRequired", {
+                    index: index + 1,
+                  })}
+                </p>
+              ) : null}
+              {valueInvalid ? (
+                <p className="form-hint ma-editor__field-error">
+                  {t("miniapps.editor.validation.optionValueComma", {
+                    index: index + 1,
+                  })}
+                </p>
+              ) : null}
+            </div>
+          );
+        })}
+        <button type="button" className="btn btn--ghost" onClick={addOption}>
+          <PlusIcon />
+          {t("miniapps.editor.addOption")}
+        </button>
+      </div>
+    </>
+  );
+}
+
+/**
+ * Shared form skeleton for the two numeric widgets: label (content), the
+ * status probe (source + interval, reusing {@link StatusConfigFields}), and
+ * the mapping section — the shared numeric-capable {@link MappingEditor}
+ * PLUS each kind's own scale fields (gauge: min/max/unit; sparkline:
+ * historyDepth/unit), appended after the threshold table.
+ */
+interface NumericWidgetFormProps {
+  section: WidgetFormSection;
+  widget: Extract<MiniAppWidget, { kind: "gauge" | "sparkline" }>;
+  commandOptions: ReadonlyArray<DropdownOption>;
+  artifactNames: ReadonlyArray<string>;
+  issues: ReadonlyArray<MiniAppValidationIssue>;
+  onChange: (
+    updater: (w: MiniAppWidget) => MiniAppWidget,
+    historyKey?: string,
+  ) => void;
+}
+
+function NumericWidgetForm({
+  section,
+  widget,
+  commandOptions,
+  artifactNames,
+  issues,
+  onChange,
+}: NumericWidgetFormProps): ReactElement | null {
+  const { t } = useTranslation();
+  if (section === "content") {
+    return (
+      <LabelField
+        widgetId={widget.id}
+        value={widget.label}
+        artifactNames={artifactNames}
+        issue={findIssue(issues, widget.id, FIELD_LABEL)}
+        onChange={(label) =>
+          onChange(
+            (w) =>
+              w.kind === "gauge" || w.kind === "sparkline" ? { ...w, label } : w,
+            `label:${widget.id}`,
+          )
+        }
+      />
+    );
+  }
+
+  if (section === "mapping") {
+    return (
+      <>
+        <MappingEditor
+          mapping={widget.mapping}
+          issues={issues}
+          widgetId={widget.id}
+          onChange={(mapping, historyKey) =>
+            onChange(
+              (w) =>
+                w.kind === "gauge" || w.kind === "sparkline" ? { ...w, mapping } : w,
+              historyKey,
+            )
+          }
+        />
+        {widget.kind === "gauge" ? (
+          <>
+            <div className="ma-editor__row">
+              <NumberField
+                label={t("miniapps.editor.gauge.min")}
+                value={widget.min}
+                onChange={(min) =>
+                  onChange((w) => (w.kind === "gauge" ? { ...w, min } : w))
+                }
+              />
+              <NumberField
+                label={t("miniapps.editor.gauge.max")}
+                value={widget.max}
+                onChange={(max) =>
+                  onChange((w) => (w.kind === "gauge" ? { ...w, max } : w))
+                }
+              />
+            </div>
+            <FieldHint
+              issue={
+                findIssue(issues, widget.id, FIELD_GAUGE_MAX) ??
+                findIssue(issues, widget.id, FIELD_GAUGE_MIN)
+              }
+              hint={t("miniapps.editor.gauge.rangeHint")}
+            />
+          </>
+        ) : (
+          <>
+            <NumberField
+              label={t("miniapps.editor.sparkline.historyDepth")}
+              value={widget.historyDepth}
+              min={2}
+              max={120}
+              onChange={(historyDepth) =>
+                onChange(
+                  (w) =>
+                    w.kind === "sparkline" ? { ...w, historyDepth } : w,
+                  `historyDepth:${widget.id}`,
+                )
+              }
+            />
+            <FieldHint
+              issue={findIssue(issues, widget.id, FIELD_HISTORY_DEPTH)}
+              hint={t("miniapps.editor.sparkline.historyDepthHint")}
+            />
+          </>
+        )}
+        <div className="form-field">
+          <span className="form-field__label">
+            {t("miniapps.editor.valueUnit")}
+          </span>
+          <input
+            className="input"
+            type="text"
+            value={widget.unit ?? ""}
+            placeholder={t("miniapps.editor.slider.unitPlaceholder")}
+            aria-label={t("miniapps.editor.valueUnit")}
+            onChange={(e) =>
+              onChange(
+                (w) =>
+                  w.kind === "gauge" || w.kind === "sparkline"
+                    ? { ...w, unit: e.target.value || undefined }
+                    : w,
+                `unit:${widget.id}`,
+              )
+            }
+          />
+        </div>
+      </>
+    );
+  }
+
+  // section === "status"
+  return (
+    <StatusConfigFields
+      source={widget.source}
+      intervalMs={widget.intervalMs}
+      mapping={widget.mapping}
+      commandOptions={commandOptions}
+      artifactNames={artifactNames}
+      issues={issues}
+      widgetId={widget.id}
+      onSource={(source, historyKey) =>
+        onChange(
+          (w) =>
+            w.kind === "gauge" || w.kind === "sparkline" ? { ...w, source } : w,
+          historyKey,
+        )
+      }
+      onIntervalMs={(intervalMs) =>
+        onChange(
+          (w) =>
+            w.kind === "gauge" || w.kind === "sparkline"
+              ? { ...w, intervalMs }
+              : w,
+          `interval:${widget.id}`,
+        )
+      }
+    />
+  );
+}
+
+function GaugeWidgetForm(
+  props: NumericWidgetFormProps & {
+    widget: Extract<MiniAppWidget, { kind: "gauge" }>;
+  },
+): ReactElement | null {
+  return <NumericWidgetForm {...props} />;
+}
+
+function SparklineWidgetForm(
+  props: NumericWidgetFormProps & {
+    widget: Extract<MiniAppWidget, { kind: "sparkline" }>;
+  },
+): ReactElement | null {
+  return <NumericWidgetForm {...props} />;
+}
+
+/**
+ * Form for the `table` widget: content = label; status = probe source +
+ * interval (NO mapping — the probe output is consumed line-by-line);
+ * mapping section = the column table + the row-action list. Both editors
+ * mirror the option rows of {@link ChoiceWidgetForm}: per-row inputs and
+ * per-row validation (1-based index in the issue params), add/remove.
+ */
+interface TableWidgetFormProps {
+  section: WidgetFormSection;
+  widget: Extract<MiniAppWidget, { kind: "table" }>;
+  commandOptions: ReadonlyArray<DropdownOption>;
+  artifactNames: ReadonlyArray<string>;
+  issues: ReadonlyArray<MiniAppValidationIssue>;
+  onChange: (
+    updater: (w: MiniAppWidget) => MiniAppWidget,
+    historyKey?: string,
+  ) => void;
+}
+
+function TableWidgetForm({
+  section,
+  widget,
+  commandOptions,
+  artifactNames,
+  issues,
+  onChange,
+}: TableWidgetFormProps): ReactElement | null {
+  const { t } = useTranslation();
+  if (section === "content") {
+    return (
+      <LabelField
+        widgetId={widget.id}
+        value={widget.label}
+        artifactNames={artifactNames}
+        issue={findIssue(issues, widget.id, FIELD_LABEL)}
+        onChange={(label) =>
+          onChange((w) => (w.kind === "table" ? { ...w, label } : w), `label:${widget.id}`)
+        }
+      />
+    );
+  }
+
+  if (section === "mapping") {
+    // Per-row invalid sets, keyed off the issues' 1-based `index` params —
+    // the same mechanism ChoiceWidgetForm uses for its option rows.
+    const invalidColumnRows = (field: string): Set<number> => {
+      const rows = new Set<number>();
+      for (const issue of issues) {
+        if (issue.widgetId !== widget.id || issue.field !== field) continue;
+        const index = Number.parseInt(issue.params?.index ?? "", 10);
+        if (Number.isFinite(index)) rows.add(index - 1);
+      }
+      return rows;
+    };
+    const invalidNameRows = invalidColumnRows(`${FIELD_COLUMNS}.name`);
+    const invalidIndexRows = invalidColumnRows(`${FIELD_COLUMNS}.index`);
+    const invalidActionLabelRows = invalidColumnRows(
+      `${FIELD_ROW_ACTIONS}.label`,
+    );
+    const invalidActionScriptRows = invalidColumnRows(
+      `${FIELD_ROW_ACTIONS}.script`,
+    );
+
+    const updateColumn = (
+      index: number,
+      patch: Partial<{ name: string; index: number; title: string | undefined }>,
+      historyKey?: string,
+    ): void => {
+      onChange(
+        (w) =>
+          w.kind === "table"
+            ? {
+                ...w,
+                columns: w.columns.map((column, i) =>
+                  i === index ? { ...column, ...patch } : column,
+                ),
+              }
+            : w,
+        historyKey,
+      );
+    };
+
+    const addColumn = (): void => {
+      onChange(
+        (w) =>
+          w.kind === "table"
+            ? {
+                ...w,
+                columns: [
+                  ...w.columns,
+                  { name: "", index: w.columns.length },
+                ],
+              }
+            : w,
+      );
+    };
+
+    const removeColumn = (index: number): void => {
+      onChange((w) =>
+        w.kind === "table"
+          ? { ...w, columns: w.columns.filter((_, i) => i !== index) }
+          : w,
+      );
+    };
+
+    const updateRowAction = (
+      index: number,
+      patch: Partial<Extract<MiniAppWidget, { kind: "table" }>["rowActions"][number]>,
+      historyKey?: string,
+    ): void => {
+      onChange(
+        (w) =>
+          w.kind === "table"
+            ? {
+                ...w,
+                rowActions: w.rowActions.map((action, i) =>
+                  i === index ? { ...action, ...patch } : action,
+                ),
+              }
+            : w,
+        historyKey,
+      );
+    };
+
+    const addRowAction = (): void => {
+      onChange(
+        (w) =>
+          w.kind === "table"
+            ? {
+                ...w,
+                rowActions: [
+                  ...w.rowActions,
+                  { label: "", script: "" },
+                ],
+              }
+            : w,
+      );
+    };
+
+    const removeRowAction = (index: number): void => {
+      onChange((w) =>
+        w.kind === "table"
+          ? { ...w, rowActions: w.rowActions.filter((_, i) => i !== index) }
+          : w,
+      );
+    };
+
+    const rowVars = widget.columns
+      .filter((column) => column.name.trim() !== "")
+      .map((column) => `\${row.${column.name}}`)
+      .join(", ");
+
+    return (
+      <>
+        <div className="form-field">
+          <span className="form-field__label">
+            {t("miniapps.editor.table.delimiter")}
+          </span>
+          <input
+            className="input"
+            type="text"
+            value={widget.delimiter ?? ""}
+            aria-label={t("miniapps.editor.table.delimiter")}
+            onChange={(e) =>
+              onChange(
+                (w) =>
+                  w.kind === "table"
+                    ? { ...w, delimiter: e.target.value || undefined }
+                    : w,
+                `delimiter:${widget.id}`,
+              )
+            }
+          />
+          <p className="form-hint">{t("miniapps.editor.table.delimiterHint")}</p>
+        </div>
+
+        <div className="ma-editor__rules">
+          <span className="form-field__label">
+            {t("miniapps.editor.table.columns")}
+          </span>
+          <p className="form-hint">{t("miniapps.editor.table.columnsHint")}</p>
+          {findIssue(issues, widget.id, FIELD_COLUMNS) !== undefined ? (
+            <p className="form-hint ma-editor__field-error">
+              {t("miniapps.editor.validation.columnsRequired")}
+            </p>
+          ) : null}
+          {widget.columns.map((column, index) => {
+            const nameInvalid = invalidNameRows.has(index);
+            const indexInvalid = invalidIndexRows.has(index);
+            return (
+              <div className="ma-editor__rule-row" key={index}>
+                <div className="ma-editor__rule">
+                  <input
+                    className={`input${nameInvalid ? " input--error" : ""}`}
+                    type="text"
+                    value={column.name}
+                    aria-invalid={nameInvalid}
+                    placeholder={t("miniapps.editor.table.columnNamePlaceholder")}
+                    aria-label={t("miniapps.editor.table.columnName")}
+                    onChange={(e) =>
+                      updateColumn(
+                        index,
+                        { name: e.target.value },
+                        `columnName:${widget.id}:${index}`,
+                      )
+                    }
+                  />
+                  <input
+                    className={`input${indexInvalid ? " input--error" : ""}`}
+                    type="number"
+                    min={0}
+                    value={column.index}
+                    aria-invalid={indexInvalid}
+                    aria-label={t("miniapps.editor.table.columnIndex")}
+                    onChange={(e) => {
+                      const parsed = Number.parseInt(e.target.value, 10);
+                      updateColumn(
+                        index,
+                        { index: Number.isFinite(parsed) ? Math.max(0, parsed) : 0 },
+                        `columnIndex:${widget.id}:${index}`,
+                      );
+                    }}
+                  />
+                  <input
+                    className="input"
+                    type="text"
+                    value={column.title ?? ""}
+                    placeholder={t("miniapps.editor.table.columnTitlePlaceholder")}
+                    aria-label={t("miniapps.editor.table.columnTitle")}
+                    onChange={(e) =>
+                      updateColumn(
+                        index,
+                      // Empty title clears back to undefined — the renderer
+                      // then falls back to the column `name` as the header.
+                      { title: e.target.value || undefined },
+                        `columnTitle:${widget.id}:${index}`,
+                      )
+                    }
+                  />
+                  <button
+                    type="button"
+                    className="btn btn--danger btn--icon"
+                    onClick={() => removeColumn(index)}
+                    aria-label={t("miniapps.editor.table.removeColumn")}
+                    title={t("miniapps.editor.table.removeColumn")}
+                  >
+                    <TrashIcon />
+                  </button>
+                </div>
+                {nameInvalid || indexInvalid ? (
+                  <p className="form-hint ma-editor__field-error">
+                    {nameInvalid
+                      ? t(
+                          column.name.trim() === ""
+                            ? "miniapps.editor.validation.columnNameRequired"
+                            : "miniapps.editor.validation.columnNameInvalid",
+                          { index: index + 1 },
+                        )
+                      : t("miniapps.editor.validation.columnIndexInvalid", {
+                          index: index + 1,
+                        })}
+                  </p>
+                ) : null}
+              </div>
+            );
+          })}
+          <button type="button" className="btn btn--ghost" onClick={addColumn}>
+            <PlusIcon />
+            {t("miniapps.editor.table.addColumn")}
+          </button>
+        </div>
+
+        <div className="ma-editor__rules">
+          <span className="form-field__label">
+            {t("miniapps.editor.table.rowActions")}
+          </span>
+          <p className="form-hint">{t("miniapps.editor.table.rowActionsHint")}</p>
+          {findIssue(issues, widget.id, FIELD_ROW_ACTIONS) !== undefined ? (
+            <p className="form-hint ma-editor__field-error">
+              {t("miniapps.editor.validation.rowActionsTooMany", {
+                max: TABLE_ROW_ACTIONS_MAX,
+              })}
+            </p>
+          ) : null}
+          {widget.rowActions.map((action, index) => {
+            const labelInvalid = invalidActionLabelRows.has(index);
+            const scriptInvalid = invalidActionScriptRows.has(index);
+            return (
+              <div className="ma-editor__rule-row" key={index}>
+                <div className="ma-editor__rule">
+                  <input
+                    className={`input${labelInvalid ? " input--error" : ""}`}
+                    type="text"
+                    value={action.label}
+                    aria-invalid={labelInvalid}
+                    placeholder={t("miniapps.editor.table.rowActionLabelPlaceholder")}
+                    aria-label={t("miniapps.editor.table.rowActionLabel")}
+                    onChange={(e) =>
+                      updateRowAction(
+                        index,
+                        { label: e.target.value },
+                        `rowActionLabel:${widget.id}:${index}`,
+                      )
+                    }
+                  />
+                  <button
+                    type="button"
+                    className="btn btn--danger btn--icon"
+                    onClick={() => removeRowAction(index)}
+                    aria-label={t("miniapps.editor.table.removeRowAction")}
+                    title={t("miniapps.editor.table.removeRowAction")}
+                  >
+                    <TrashIcon />
+                  </button>
+                </div>
+                <IconPicker
+                  value={action.icon}
+                  onChange={(icon) =>
+                    updateRowAction(
+                      index,
+                      { icon },
+                      `rowActionIcon:${widget.id}:${index}`,
+                    )
+                  }
+                />
+                <textarea
+                  className={`input${scriptInvalid ? " input--error" : ""}`}
+                  rows={2}
+                  value={action.script}
+                  aria-invalid={scriptInvalid}
+                  placeholder={t("miniapps.editor.table.rowActionScriptPlaceholder")}
+                  aria-label={t("miniapps.editor.table.rowActionScript")}
+                  onChange={(e) =>
+                    updateRowAction(
+                      index,
+                      { script: e.target.value },
+                      `rowActionScript:${widget.id}:${index}`,
+                    )
+                  }
+                />
+                <p className="form-hint">
+                  {rowVars === ""
+                    ? t("miniapps.editor.table.rowVarsEmpty")
+                    : t("miniapps.editor.table.rowVars", { vars: rowVars })}
+                </p>
+                {labelInvalid || scriptInvalid ? (
+                  <p className="form-hint ma-editor__field-error">
+                    {labelInvalid
+                      ? t("miniapps.editor.validation.rowActionLabelRequired", {
+                          index: index + 1,
+                        })
+                      : t("miniapps.editor.validation.rowActionScriptRequired", {
+                          index: index + 1,
+                        })}
+                  </p>
+                ) : null}
+              </div>
+            );
+          })}
+          <button type="button" className="btn btn--ghost" onClick={addRowAction}>
+            <PlusIcon />
+            {t("miniapps.editor.table.addRowAction")}
+          </button>
+        </div>
+      </>
+    );
+  }
+
+  // section === "status" — probe source + interval only; a table has no
+  // StatusMapping, so `mapping` is omitted (the probe tester hides its
+  // "mapped to" preview for tables).
+  return (
+    <StatusConfigFields
+      source={widget.source}
+      intervalMs={widget.intervalMs}
+      commandOptions={commandOptions}
+      artifactNames={artifactNames}
+      issues={issues}
+      widgetId={widget.id}
+      onSource={(source, historyKey) =>
+        onChange((w) => (w.kind === "table" ? { ...w, source } : w), historyKey)
+      }
+      onIntervalMs={(intervalMs) =>
+        onChange(
+          (w) => (w.kind === "table" ? { ...w, intervalMs } : w),
+          `interval:${widget.id}`,
+        )
+      }
+    />
   );
 }
 
@@ -3105,6 +4355,382 @@ function WidgetStyleFields({
   );
 }
 
+/**
+ * Form for the W5 `log-viewer`: content = label; status = probe source +
+ * interval (the probe output IS the data — no mapping, same contract as the
+ * table); mapping section = the session buffer cap + autoscroll toggle.
+ */
+interface LogViewerFormProps {
+  section: WidgetFormSection;
+  widget: Extract<MiniAppWidget, { kind: "log-viewer" }>;
+  commandOptions: ReadonlyArray<DropdownOption>;
+  artifactNames: ReadonlyArray<string>;
+  issues: ReadonlyArray<MiniAppValidationIssue>;
+  onChange: (
+    updater: (w: MiniAppWidget) => MiniAppWidget,
+    historyKey?: string,
+  ) => void;
+}
+
+function LogViewerForm({
+  section,
+  widget,
+  commandOptions,
+  artifactNames,
+  issues,
+  onChange,
+}: LogViewerFormProps): ReactElement | null {
+  const { t } = useTranslation();
+  if (section === "content") {
+    return (
+      <LabelField
+        widgetId={widget.id}
+        value={widget.label}
+        artifactNames={artifactNames}
+        issue={findIssue(issues, widget.id, FIELD_LABEL)}
+        onChange={(label) =>
+          onChange(
+            (w) => (w.kind === "log-viewer" ? { ...w, label } : w),
+            `label:${widget.id}`,
+          )
+        }
+      />
+    );
+  }
+
+  if (section === "status") {
+    return (
+      <StatusConfigFields
+        source={widget.source}
+        intervalMs={widget.intervalMs}
+        // No mapping: the log body consumes the raw output line-by-line,
+        // so the probe tester shows only the raw output (no "mapped to"
+        // badge implying rules that do not exist).
+        commandOptions={commandOptions}
+        artifactNames={artifactNames}
+        issues={issues}
+        widgetId={widget.id}
+        onSource={(source, historyKey) =>
+          onChange(
+            (w) => (w.kind === "log-viewer" ? { ...w, source } : w),
+            historyKey,
+          )
+        }
+        onIntervalMs={(intervalMs) =>
+          onChange(
+            (w) => (w.kind === "log-viewer" ? { ...w, intervalMs } : w),
+            `interval:${widget.id}`,
+          )
+        }
+      />
+    );
+  }
+
+  if (section === "notify") return null;
+
+  // section === "mapping"
+  return (
+    <>
+      <NumberField
+        label={t("miniapps.editor.logViewer.maxLines")}
+        value={widget.maxLines}
+        min={LOG_MAX_LINES_MIN}
+        max={LOG_MAX_LINES_MAX}
+        onChange={(maxLines) =>
+          onChange(
+            (w) => (w.kind === "log-viewer" ? { ...w, maxLines } : w),
+            `maxLines:${widget.id}`,
+          )
+        }
+      />
+      <FieldHint
+        issue={findIssue(issues, widget.id, FIELD_MAX_LINES)}
+        hint={t("miniapps.editor.logViewer.maxLinesHint")}
+      />
+      <div className="form-checkbox">
+        <ToggleSwitch
+          checked={widget.autoScroll}
+          onChange={(autoScroll) =>
+            onChange(
+              (w) => (w.kind === "log-viewer" ? { ...w, autoScroll } : w),
+              `autoScroll:${widget.id}`,
+            )
+          }
+          ariaLabel={t("miniapps.editor.logViewer.autoScroll")}
+        />
+        <span>{t("miniapps.editor.logViewer.autoScroll")}</span>
+      </div>
+    </>
+  );
+}
+
+/**
+ * Form for the W5 `link`: content = label + url. No status / mapping /
+ * notify — the URL resolves at display time against the panel's artifacts.
+ */
+interface LinkFormProps {
+  section: WidgetFormSection;
+  widget: Extract<MiniAppWidget, { kind: "link" }>;
+  artifactNames: ReadonlyArray<string>;
+  issues: ReadonlyArray<MiniAppValidationIssue>;
+  onChange: (
+    updater: (w: MiniAppWidget) => MiniAppWidget,
+    historyKey?: string,
+  ) => void;
+}
+
+function LinkForm({
+  section,
+  widget,
+  artifactNames,
+  issues,
+  onChange,
+}: LinkFormProps): ReactElement | null {
+  const { t } = useTranslation();
+  if (section !== "content") return null;
+  const urlIssue = findIssue(issues, widget.id, FIELD_URL);
+  return (
+    <>
+      <LabelField
+        widgetId={widget.id}
+        value={widget.label}
+        artifactNames={artifactNames}
+        issue={findIssue(issues, widget.id, FIELD_LABEL)}
+        onChange={(label) =>
+          onChange((w) => (w.kind === "link" ? { ...w, label } : w), `label:${widget.id}`)
+        }
+      />
+      <div className="form-field">
+        <span className="form-field__label">{t("miniapps.editor.linkUrl")}</span>
+        <ArtifactRefInput
+          value={widget.url}
+          onChange={(url) =>
+            onChange((w) => (w.kind === "link" ? { ...w, url } : w), `url:${widget.id}`)
+          }
+          artifactNames={artifactNames}
+          invalid={urlIssue !== undefined}
+          placeholder={t("miniapps.editor.linkUrlPlaceholder")}
+          ariaLabel={t("miniapps.editor.linkUrl")}
+        />
+        <FieldHint issue={urlIssue} hint={t("miniapps.editor.linkUrlHint")} />
+      </div>
+    </>
+  );
+}
+
+/**
+ * Notify-rule editor for the status widget (W5). Off by default: the
+ * enable switch creates the config (one empty rule + empty title/body, which
+ * validation flags until filled) and disabling drops the whole `notify`
+ * key. Rules reuse the mapping rules' match/matchMode UI; title/body are
+ * `${artifact}`-referencing templates resolved kernel-side when the
+ * notification fires.
+ */
+function NotifyEditor({
+  notify,
+  issues,
+  widgetId,
+  artifactNames,
+  onChange,
+}: {
+  notify: Extract<MiniAppWidget, { kind: "status" }>["notify"];
+  issues: ReadonlyArray<MiniAppValidationIssue>;
+  widgetId: string;
+  artifactNames: ReadonlyArray<string>;
+  onChange: (
+    notify: Extract<MiniAppWidget, { kind: "status" }>["notify"],
+  ) => void;
+}): ReactElement {
+  const { t } = useTranslation();
+  const enabled = notify !== undefined;
+  const rules = notify?.rules ?? [];
+
+  // Rows whose match is empty / whose regex fails, keyed by 0-based index —
+  // the same per-row highlight contract `MappingEditor` uses (via the
+  // validator's `notify.`-prefixed field paths).
+  const invalidRuleRows = useMemo(() => {
+    const rows = new Set<number>();
+    for (const issue of issues) {
+      if (issue.widgetId !== widgetId) continue;
+      if (issue.field !== "notify.rules.match") continue;
+      const index = Number.parseInt(issue.params?.index ?? "", 10);
+      if (Number.isFinite(index)) rows.add(index - 1);
+    }
+    return rows;
+  }, [issues, widgetId]);
+  const invalidRegexRows = useMemo(() => {
+    const rows = new Set<number>();
+    for (const issue of issues) {
+      if (issue.widgetId !== widgetId) continue;
+      if (issue.field !== "notify.rules.regex") continue;
+      const index = Number.parseInt(issue.params?.index ?? "", 10);
+      if (Number.isFinite(index)) rows.add(index - 1);
+    }
+    return rows;
+  }, [issues, widgetId]);
+
+  const updateRule = (
+    index: number,
+    patch: Partial<{ match: string; matchMode: "exact" | "contains" | "regex" }>,
+  ): void => {
+    if (notify === undefined) return;
+    const next = rules.map((rule, i) => (i === index ? { ...rule, ...patch } : rule));
+    onChange({ ...notify, rules: next });
+  };
+
+  const removeRule = (index: number): void => {
+    if (notify === undefined) return;
+    onChange({ ...notify, rules: rules.filter((_, i) => i !== index) });
+  };
+
+  const addRule = (): void => {
+    if (notify === undefined) return;
+    onChange({
+      ...notify,
+      rules: [...rules, { match: "", matchMode: "exact" }],
+    });
+  };
+
+  return (
+    <>
+      <div className="form-checkbox">
+        <ToggleSwitch
+          checked={enabled}
+          onChange={(nextEnabled) => {
+            if (nextEnabled) {
+              onChange({
+                rules: [{ match: "", matchMode: "exact" }],
+                title: "",
+                body: "",
+              });
+            } else {
+              onChange(undefined);
+            }
+          }}
+          ariaLabel={t("miniapps.editor.notify.enable")}
+        />
+        <span>{t("miniapps.editor.notify.enable")}</span>
+      </div>
+
+      {notify !== undefined ? (
+        <div className="ma-editor__rules">
+          <span className="form-field__label">{t("miniapps.editor.rules")}</span>
+          <p className="form-hint">{t("miniapps.editor.notify.rulesHint")}</p>
+          {rules.map((rule, index) => {
+            const matchMode = rule.matchMode ?? "exact";
+            const regexInvalid = invalidRegexRows.has(index);
+            return (
+              <div className="ma-editor__rule-row" key={index}>
+                <div className="ma-editor__rule">
+                  <Dropdown
+                    value={matchMode}
+                    options={[
+                      {
+                        value: "exact",
+                        label: t("miniapps.editor.matchModeExact"),
+                        description: t("miniapps.editor.matchModeHint.exact"),
+                      },
+                      {
+                        value: "contains",
+                        label: t("miniapps.editor.matchModeContains"),
+                        description: t("miniapps.editor.matchModeHint.contains"),
+                      },
+                      {
+                        value: "regex",
+                        label: t("miniapps.editor.matchModeRegex"),
+                        description: t("miniapps.editor.matchModeHint.regex"),
+                      },
+                    ]}
+                    onChange={(mode) =>
+                      updateRule(
+                        index,
+                        { matchMode: mode as "exact" | "contains" | "regex" },
+                      )
+                    }
+                    ariaLabel={t("miniapps.editor.matchMode")}
+                    className="ma-editor__match-mode"
+                  />
+                  <input
+                    className={`input${
+                      invalidRuleRows.has(index) || regexInvalid
+                        ? " input--error"
+                        : ""
+                    }`}
+                    type="text"
+                    value={rule.match}
+                    aria-invalid={invalidRuleRows.has(index) || regexInvalid}
+                    placeholder={t(
+                      `miniapps.editor.ruleMatchPlaceholder.${matchMode}`,
+                    )}
+                    aria-label={t("miniapps.editor.ruleMatch")}
+                    onChange={(e) => updateRule(index, { match: e.target.value })}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn--danger btn--icon"
+                    onClick={() => removeRule(index)}
+                    aria-label={t("miniapps.editor.removeRule")}
+                    title={t("miniapps.editor.removeRule")}
+                  >
+                    <TrashIcon />
+                  </button>
+                </div>
+                {regexInvalid ? (
+                  <p className="form-hint ma-editor__field-error">
+                    {t("miniapps.editor.validation.invalidRegex", {
+                      index: index + 1,
+                    })}
+                  </p>
+                ) : null}
+              </div>
+            );
+          })}
+          <button type="button" className="btn btn--ghost" onClick={addRule}>
+            <PlusIcon />
+            {t("miniapps.editor.addRule")}
+          </button>
+
+          <div className="form-field">
+            <span className="form-field__label">
+              {t("miniapps.editor.notify.title")}
+            </span>
+            <ArtifactRefInput
+              value={notify.title}
+              onChange={(title) => onChange({ ...notify, title })}
+              artifactNames={artifactNames}
+              invalid={
+                findIssue(issues, widgetId, "notify.title") !== undefined
+              }
+              placeholder={t("miniapps.editor.notify.titlePlaceholder")}
+              ariaLabel={t("miniapps.editor.notify.title")}
+            />
+            <FieldHint
+              issue={findIssue(issues, widgetId, "notify.title")}
+            />
+          </div>
+          <div className="form-field">
+            <span className="form-field__label">
+              {t("miniapps.editor.notify.body")}
+            </span>
+            <ArtifactRefInput
+              value={notify.body}
+              onChange={(body) => onChange({ ...notify, body })}
+              artifactNames={artifactNames}
+              invalid={findIssue(issues, widgetId, "notify.body") !== undefined}
+              multiline
+              rows={2}
+              placeholder={t("miniapps.editor.notify.bodyPlaceholder")}
+              ariaLabel={t("miniapps.editor.notify.body")}
+            />
+            <FieldHint issue={findIssue(issues, widgetId, "notify.body")} />
+          </div>
+          <p className="form-hint">{t("miniapps.editor.notify.dedupHint")}</p>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
 function TextWidgetForm({
   section,
   widget,
@@ -3241,7 +4867,14 @@ function TextWidgetForm({
 interface StatusConfigFieldsProps {
   source: StatusSource;
   intervalMs: number;
-  mapping: StatusMapping;
+  /**
+   * Optional mapping for the "Test probe now" live preview. Status-backed
+   * widgets pass their mapping; the `table` widget omits it (it has none —
+   * the probe output is consumed line-by-line) and the tester then shows
+   * only the raw output, without a "mapped to" badge that would imply rules
+   * that do not exist.
+   */
+  mapping?: StatusMapping;
   commandOptions: ReadonlyArray<DropdownOption>;
   artifactNames: ReadonlyArray<string>;
   issues: ReadonlyArray<MiniAppValidationIssue>;
@@ -3323,7 +4956,7 @@ function StatusProbeTester({
   mapping,
 }: {
   source: StatusSource;
-  mapping: StatusMapping;
+  mapping?: StatusMapping;
 }): ReactElement {
   const { t } = useTranslation();
   const [running, setRunning] = useState(false);
@@ -3348,7 +4981,7 @@ function StatusProbeTester({
 
   const preview = useMemo(() => {
     if (result === null) return null;
-    return applyStatusMapping(result, mapping);
+    return mapping === undefined ? null : applyStatusMapping(result, mapping);
   }, [result, mapping]);
 
   return (
@@ -3437,7 +5070,131 @@ function ProbePreviewBadge({ result }: { result: StatusResult }): ReactElement {
 }
 
 // ===========================================================================
-// Status source editor (commandRef dropdown OR inline script)
+// HTTP request fields — shared by the status source editor and the action
+// editor (the `kind: "http"` variant of both unions carries the same shape)
+// ===========================================================================
+
+/**
+ * Editor fields for the shared `MiniAppHttpSpec` (url / method / headers /
+ * body). Used verbatim by BOTH the status source editor and the action
+ * editor — the request is executed kernel-side (`run_miniapp_http_probe`),
+ * never via the renderer's `fetch`. `${name}` artifact references resolve on
+ * the Rust side (same parser as scripts), so the reference inputs reuse the
+ * shared autocomplete affordance.
+ */
+function HttpSpecFields({
+  spec,
+  artifactNames,
+  issues,
+  widgetId,
+  fieldPrefix,
+  onChange,
+}: {
+  spec: MiniAppHttpSpec;
+  artifactNames: ReadonlyArray<string>;
+  issues: ReadonlyArray<MiniAppValidationIssue>;
+  widgetId: string;
+  /** Field-path prefix used by the validator (`source` / `action` / …). */
+  fieldPrefix: string;
+  onChange: (spec: MiniAppHttpSpec, historyKey?: string) => void;
+}): ReactElement {
+  const { t } = useTranslation();
+  const urlIssue = findIssue(issues, widgetId, `${fieldPrefix}.url`);
+  const headersIssue = findIssue(issues, widgetId, `${fieldPrefix}.headers`);
+  const bodyIssue = findIssue(issues, widgetId, `${fieldPrefix}.body`);
+
+  return (
+    <>
+      <div className="form-field">
+        <span className="form-field__label">
+          {t("miniapps.editor.httpUrl")}
+        </span>
+        <ArtifactRefInput
+          value={spec.url}
+          onChange={(url) => onChange({ ...spec, url }, `${fieldPrefix}Url:${widgetId}`)}
+          artifactNames={artifactNames}
+          invalid={urlIssue !== undefined}
+          placeholder={t("miniapps.editor.httpUrlPlaceholder")}
+          ariaLabel={t("miniapps.editor.httpUrl")}
+        />
+        <FieldHint issue={urlIssue} />
+      </div>
+
+      {/* `<div>` around a `Dropdown` — a `<label>` cannot label the
+          `<button aria-haspopup>` it renders. */}
+      <div className="form-field">
+        <span className="form-field__label">
+          {t("miniapps.editor.httpMethod")}
+        </span>
+        <Dropdown
+          value={spec.method}
+          options={HTTP_METHOD_OPTIONS}
+          onChange={(method) =>
+            onChange({ ...spec, method: method as MiniAppHttpSpec["method"] })
+          }
+          ariaLabel={t("miniapps.editor.httpMethod")}
+        />
+      </div>
+
+      {/* Headers reuse the env KEY=VALUE textarea pattern (`envToText` /
+          `textToEnv`); only the VALUES are substituted on the Rust side —
+          the same keys-are-literal convention env has. */}
+      <div className="form-field">
+        <span className="form-field__label">
+          {t("miniapps.editor.httpHeaders")}
+        </span>
+        <textarea
+          className={`input${headersIssue !== undefined ? " input--error" : ""}`}
+          rows={2}
+          value={envToText(spec.headers)}
+          aria-label={t("miniapps.editor.httpHeaders")}
+          aria-invalid={headersIssue !== undefined}
+          placeholder={t("miniapps.editor.httpHeadersPlaceholder")}
+          onChange={(e) =>
+            onChange(
+              { ...spec, headers: textToEnv(e.target.value) },
+              `${fieldPrefix}Headers:${widgetId}`,
+            )
+          }
+        />
+        <FieldHint
+          issue={headersIssue}
+          hint={t("miniapps.editor.httpHeadersHint")}
+        />
+      </div>
+
+      {spec.method === "POST" ? (
+        <div className="form-field">
+          <span className="form-field__label">
+            {t("miniapps.editor.httpBody")}
+          </span>
+          <ArtifactRefInput
+            value={spec.body ?? ""}
+            onChange={(body) =>
+              onChange(
+                { ...spec, body: body === "" ? undefined : body },
+                `${fieldPrefix}Body:${widgetId}`,
+              )
+            }
+            artifactNames={artifactNames}
+            invalid={bodyIssue !== undefined}
+            multiline
+            rows={3}
+            placeholder={t("miniapps.editor.httpBodyPlaceholder")}
+            ariaLabel={t("miniapps.editor.httpBody")}
+          />
+          <FieldHint
+            issue={bodyIssue}
+            hint={t("miniapps.editor.httpBodyHint")}
+          />
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+// ===========================================================================
+// Status source editor (commandRef / inline / http)
 // ===========================================================================
 
 function StatusSourceEditor({
@@ -3467,6 +5224,9 @@ function StatusSourceEditor({
   const [stashedInline, setStashedInline] = useState<
     Extract<StatusSource, { kind: "inline" }> | null
   >(source.kind === "inline" ? source : null);
+  const [stashedHttp, setStashedHttp] = useState<
+    Extract<StatusSource, { kind: "http" }> | null
+  >(source.kind === "http" ? source : null);
 
   const commandIdIssue = findIssue(issues, widgetId, "source.commandId");
   const scriptIssue = findIssue(issues, widgetId, "source.script");
@@ -3480,13 +5240,19 @@ function StatusSourceEditor({
       value: "inline",
       label: t("miniapps.editor.actionType.inline"),
     },
+    {
+      value: "http",
+      label: t("miniapps.editor.actionType.http"),
+    },
   ];
 
   const emit = (next: StatusSource, historyKey?: string): void => {
     if (next.kind === "commandRef") {
       setStashedCommandRef(next);
-    } else {
+    } else if (next.kind === "inline") {
       setStashedInline(next);
+    } else {
+      setStashedHttp(next);
     }
     onChange(next, historyKey);
   };
@@ -3499,18 +5265,25 @@ function StatusSourceEditor({
         options={options}
         onChange={(kind) => {
           if (kind === source.kind) return;
+          // Stash the branch the user is LEAVING so it survives the round
+          // trip (same contract as the commandRef/inline pair below).
+          if (source.kind === "commandRef") {
+            setStashedCommandRef(source);
+          } else if (source.kind === "inline") {
+            setStashedInline(source);
+          } else {
+            setStashedHttp(source);
+          }
           if (kind === "commandRef") {
-            setStashedInline(
-              source.kind === "inline" ? source : stashedInline,
-            );
             onChange(
               stashedCommandRef ?? { kind: "commandRef", commandId: "" },
             );
-          } else {
-            setStashedCommandRef(
-              source.kind === "commandRef" ? source : stashedCommandRef,
-            );
+          } else if (kind === "inline") {
             onChange(stashedInline ?? { kind: "inline", script: "" });
+          } else {
+            onChange(
+              stashedHttp ?? { kind: "http", url: "", method: "GET" },
+            );
           }
         }}
         ariaLabel={t("miniapps.editor.source")}
@@ -3526,7 +5299,7 @@ function StatusSourceEditor({
           />
           <FieldHint issue={commandIdIssue} />
         </>
-      ) : (
+      ) : source.kind === "inline" ? (
         <>
           <div className="form-field">
             <span className="form-field__label">
@@ -3564,13 +5337,23 @@ function StatusSourceEditor({
             />
           </div>
         </>
-      )}
+      ) : null}
+      {source.kind === "http" ? (
+        <HttpSpecFields
+          spec={source}
+          artifactNames={artifactNames}
+          issues={issues}
+          widgetId={widgetId}
+          fieldPrefix="source"
+          onChange={(spec, historyKey) => emit({ kind: "http", ...spec }, historyKey)}
+        />
+      ) : null}
     </div>
   );
 }
 
 // ===========================================================================
-// Action editor (commandRef dropdown OR inline script) — buttons + toggles
+// Action editor (commandRef / inline / http) — buttons + toggles
 // ===========================================================================
 
 function ActionEditor({
@@ -3606,6 +5389,9 @@ function ActionEditor({
   const [stashedInline, setStashedInline] = useState<
     Extract<MiniAppAction, { kind: "inline" }> | null
   >(action.kind === "inline" ? action : null);
+  const [stashedHttp, setStashedHttp] = useState<
+    Extract<MiniAppAction, { kind: "http" }> | null
+  >(action.kind === "http" ? action : null);
 
   const commandIdIssue = findIssue(
     issues,
@@ -3622,15 +5408,27 @@ function ActionEditor({
       value: "inline",
       label: t("miniapps.editor.actionType.inline"),
     },
+    {
+      value: "http",
+      label: t("miniapps.editor.actionType.http"),
+    },
   ];
 
   const emit = (next: MiniAppAction, historyKey?: string): void => {
     if (next.kind === "commandRef") {
       setStashedCommandRef(next);
-    } else {
+    } else if (next.kind === "inline") {
       setStashedInline(next);
+    } else {
+      setStashedHttp(next);
     }
     onChange(next, historyKey);
+  };
+
+  const stashCurrent = (current: MiniAppAction): void => {
+    if (current.kind === "commandRef") setStashedCommandRef(current);
+    else if (current.kind === "inline") setStashedInline(current);
+    else setStashedHttp(current);
   };
 
   return (
@@ -3645,16 +5443,15 @@ function ActionEditor({
           options={options}
           onChange={(kind) => {
             if (kind === action.kind) return;
+            stashCurrent(action);
             if (kind === "commandRef") {
-              setStashedInline(action.kind === "inline" ? action : stashedInline);
               onChange(
                 stashedCommandRef ?? { kind: "commandRef", commandId: "" },
               );
-            } else {
-              setStashedCommandRef(
-                action.kind === "commandRef" ? action : stashedCommandRef,
-              );
+            } else if (kind === "inline") {
               onChange(stashedInline ?? { kind: "inline", name: "", script: "" });
+            } else {
+              onChange(stashedHttp ?? { kind: "http", url: "", method: "GET" });
             }
           }}
           ariaLabel={t("miniapps.editor.actionType.label")}
@@ -3683,7 +5480,7 @@ function ActionEditor({
             <p className="form-hint">{t("miniapps.editor.noCommands")}</p>
           )}
         </div>
-      ) : (
+      ) : action.kind === "inline" ? (
         <InlineActionFields
           action={action}
           artifactNames={artifactNames}
@@ -3691,6 +5488,17 @@ function ActionEditor({
           widgetId={widgetId}
           fieldPrefix={fieldPrefix}
           onChange={emit}
+        />
+      ) : (
+        <HttpSpecFields
+          spec={action}
+          artifactNames={artifactNames}
+          issues={issues}
+          widgetId={widgetId}
+          fieldPrefix={fieldPrefix}
+          onChange={(spec, historyKey) =>
+            emit({ kind: "http", ...spec }, historyKey)
+          }
         />
       )}
     </div>
@@ -3957,6 +5765,48 @@ function MappingEditor({
     });
   };
 
+  // --- numeric mode: threshold bands ---------------------------------------
+  const thresholds = mapping.numericThresholds ?? [];
+  const invalidThresholdRows = useMemo(() => {
+    const rows = new Set<number>();
+    for (const issue of issues) {
+      if (issue.widgetId !== widgetId) continue;
+      if (issue.field !== "mapping.numericThresholds.from") continue;
+      const index = Number.parseInt(issue.params?.index ?? "", 10);
+      if (Number.isFinite(index)) rows.add(index - 1);
+    }
+    return rows;
+  }, [issues, widgetId]);
+
+  const updateThreshold = (
+    index: number,
+    patch: Partial<{ from: number; color?: string }>,
+    historyKey?: string,
+  ): void => {
+    const next = thresholds.map((threshold, i) =>
+      i === index ? { ...threshold, ...patch } : threshold,
+    );
+    onChange({ ...mapping, numericThresholds: next }, historyKey);
+  };
+
+  const removeThreshold = (index: number): void => {
+    onChange({
+      ...mapping,
+      numericThresholds: thresholds.filter((_, i) => i !== index),
+    });
+  };
+
+  const addThreshold = (): void => {
+    onChange({
+      ...mapping,
+      mode: "numeric",
+      numericThresholds: [
+        ...thresholds,
+        { from: 80, color: "var(--color-danger)" },
+      ],
+    });
+  };
+
   return (
     <div className="form-field">
       <div className="ma-editor__row">
@@ -3986,13 +5836,19 @@ function MappingEditor({
             options={[
               { value: "raw", label: t("miniapps.editor.mode.raw") },
               { value: "mapped", label: t("miniapps.editor.mode.mapped") },
+              { value: "numeric", label: t("miniapps.editor.mode.numeric") },
             ]}
             onChange={(mode) =>
-              onChange({ ...mapping, mode: mode as "raw" | "mapped" })
+              onChange({ ...mapping, mode: mode as StatusMapping["mode"] })
             }
             ariaLabel={t("miniapps.editor.mode.label")}
           />
-          <p className="form-hint">{t("miniapps.editor.mode.hint")}</p>
+          {/* The numeric hint lives inside the bands table below — showing
+              the raw/mapped text under the dropdown while numeric is active
+              would describe the wrong UI. */}
+          {mapping.mode !== "numeric" ? (
+            <p className="form-hint">{t("miniapps.editor.mode.hint")}</p>
+          ) : null}
         </div>
       </div>
 
@@ -4111,6 +5967,72 @@ function MappingEditor({
           <button type="button" className="btn btn--ghost" onClick={addRule}>
             <PlusIcon />
             {t("miniapps.editor.addRule")}
+          </button>
+        </div>
+      ) : null}
+      {mapping.mode === "numeric" ? (
+        <div className="ma-editor__rules">
+          <span className="form-field__label">
+            {t("miniapps.editor.thresholds")}
+          </span>
+          <p className="form-hint">{t("miniapps.editor.mode.numericHint")}</p>
+          {thresholds.length === 0 ? (
+            <p className="form-hint">{t("miniapps.editor.thresholdsEmpty")}</p>
+          ) : null}
+          {thresholds.map((threshold, index) => {
+            const fromInvalid = invalidThresholdRows.has(index);
+            return (
+              <div className="ma-editor__rule-row" key={index}>
+                <div className="ma-editor__rule">
+                  <input
+                    className={`input${fromInvalid ? " input--error" : ""}`}
+                    type="number"
+                    value={Number.isFinite(threshold.from) ? threshold.from : ""}
+                    aria-invalid={fromInvalid}
+                    placeholder={t("miniapps.editor.thresholdFrom")}
+                    aria-label={t("miniapps.editor.thresholdFrom")}
+                    onChange={(e) => {
+                      const parsed = Number.parseFloat(e.target.value);
+                      updateThreshold(
+                        index,
+                        { from: Number.isFinite(parsed) ? parsed : Number.NaN },
+                        `thresholdFrom:${widgetId}:${index}`,
+                      );
+                    }}
+                  />
+                  <RuleColorPicker
+                    value={threshold.color ?? ""}
+                    onChange={(color) =>
+                      updateThreshold(
+                        index,
+                        { color },
+                        `thresholdColor:${widgetId}:${index}`,
+                      )
+                    }
+                  />
+                  <button
+                    type="button"
+                    className="btn btn--danger btn--icon"
+                    onClick={() => removeThreshold(index)}
+                    aria-label={t("miniapps.editor.removeThreshold")}
+                    title={t("miniapps.editor.removeThreshold")}
+                  >
+                    <TrashIcon />
+                  </button>
+                </div>
+                {fromInvalid ? (
+                  <p className="form-hint ma-editor__field-error">
+                    {t("miniapps.editor.validation.thresholdFromRequired", {
+                      index: index + 1,
+                    })}
+                  </p>
+                ) : null}
+              </div>
+            );
+          })}
+          <button type="button" className="btn btn--ghost" onClick={addThreshold}>
+            <PlusIcon />
+            {t("miniapps.editor.addThreshold")}
           </button>
         </div>
       ) : null}

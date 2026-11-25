@@ -15,6 +15,7 @@ import type {
   MiniApp,
   MiniAppAction,
   MiniAppWidget,
+  MiniAppHttpSpec,
   StatusMapping,
   StatusSource,
 } from "../types";
@@ -43,6 +44,8 @@ export interface MiniAppValidationIssue {
 export const FIELD_NAME = "name";
 /** Field path for any widget's `label`. */
 export const FIELD_LABEL = "label";
+/** Field path for a button widget's `confirm` prompt. */
+export const FIELD_CONFIRM = "confirm";
 /** Field path for an artifact widget's reference `name`. */
 export const FIELD_ARTIFACT_NAME = "artifactName";
 /** Field path for an artifact widget's `value`. */
@@ -53,12 +56,69 @@ export const FIELD_ARTIFACT_PERSIST = "artifactPersist";
 export const FIELD_TEXT_CONTENT = "textContent";
 /** Field path for a text widget's `style.fontSize`. */
 export const FIELD_TEXT_FONT_SIZE = "textFontSize";
+/** Field path for a value widget's `targetArtifact`. */
+export const FIELD_TARGET_ARTIFACT = "targetArtifact";
+/** Field path for a slider widget's `min`. */
+export const FIELD_SLIDER_MIN = "sliderMin";
+/** Field path for a slider widget's `max`. */
+export const FIELD_SLIDER_MAX = "sliderMax";
+/** Field path for a slider widget's `step`. */
+export const FIELD_SLIDER_STEP = "sliderStep";
+/** Field path for a select/checklist widget's `options`. */
+export const FIELD_OPTIONS = "options";
+/** Field path for a gauge widget's `min`. */
+export const FIELD_GAUGE_MIN = "gaugeMin";
+/** Field path for a gauge widget's `max`. */
+export const FIELD_GAUGE_MAX = "gaugeMax";
+/** Field path for a sparkline widget's `historyDepth`. */
+export const FIELD_HISTORY_DEPTH = "historyDepth";
+/** Field path for a table widget's `columns` list (and per-column rows). */
+export const FIELD_COLUMNS = "columns";
+/** Field path for a table widget's `rowActions` list (and per-action rows). */
+export const FIELD_ROW_ACTIONS = "rowActions";
+/** Field path for a log-viewer widget's session buffer cap (W5). */
+export const FIELD_MAX_LINES = "maxLines";
+/** Field path for a log-viewer widget's autoscroll flag (W5). */
+export const FIELD_AUTO_SCROLL = "autoScroll";
+/** Field path for a link widget's `url` (W5). */
+export const FIELD_URL = "url";
+/** Field path for a status widget's `notify` config and its sub-fields (W5). */
+export const FIELD_NOTIFY = "notify";
 
 /** Inclusive bounds for a text widget's font size (px). Mirrors the editor's
  *  `NumberField` min/max, so a value the editor cannot produce is still caught
  *  if it arrives via import. */
 export const TEXT_FONT_SIZE_MIN = 8;
 export const TEXT_FONT_SIZE_MAX = 96;
+
+/** Hard cap on the number of options a select/checklist widget may carry.
+ *  Keeps an accidental paste or a malformed import from producing an
+ *  unusable panel; the checklist renders one row per option. */
+export const WIDGET_OPTIONS_MAX = 100;
+
+/** Hard cap on the number of row actions a table widget may carry. Mirrors
+ *  {@link WIDGET_OPTIONS_MAX}'s rationale: a paste or malformed import must
+ *  not turn every table row into a wall of buttons. */
+export const TABLE_ROW_ACTIONS_MAX = 20;
+
+/** Inclusive bounds for a sparkline's session history depth. Mirrors the
+ *  runtime clamp in the renderer, so a value the editor cannot produce is
+ *  still caught if it arrives via import. */
+export const SPARKLINE_DEPTH_MIN = 2;
+export const SPARKLINE_DEPTH_MAX = 120;
+
+/** Inclusive bounds for a log-viewer's session buffer cap. Mirrors the
+ *  runtime clamp in the renderer, so a value the editor cannot produce is
+ *  still caught if it arrives via import (W5). */
+export const LOG_MAX_LINES_MIN = 1;
+export const LOG_MAX_LINES_MAX = 500;
+
+/** Scheme gate for an http source/action `url`: only http(s) may be probed
+ *  by the kernel command. Only the SCHEME is checked here — the rest of the
+ *  URL can legitimately be a `${artifact}` template (e.g. the host), which
+ *  a full `new URL()` parse would reject even though it resolves at run time.
+ *  The Rust command re-checks the SUBSTITUTED url before sending. */
+const HTTP_URL_SCHEME_RE = /^https?:\/\//i;
 
 /**
  * Collect the artifact names a `${ref}` token may legitimately resolve to.
@@ -130,6 +190,82 @@ function declaredSourceNames(source: StatusSource): Set<string> {
 }
 
 /**
+ * Validate the shared `http` request template (`MiniAppHttpSpec`) — used by
+ * both the action editor path and the status source path, since the variant
+ * shape is identical. Rules:
+ * - `url` is required and must start with an http(s) scheme;
+ * - every header must have a non-empty KEY (values may be empty);
+ * - `body` is only meaningful for POST.
+ * `${name}` references in the url, header VALUES and body resolve against
+ * panel artifacts exactly like an inline script's.
+ */
+function validateHttpSpec(
+  issues: MiniAppValidationIssue[],
+  spec: MiniAppHttpSpec,
+  widgetId: string,
+  prefix: string,
+  artifactNames: ReadonlySet<string>,
+): void {
+  if (spec.url.trim() === "") {
+    issues.push({
+      widgetId,
+      field: `${prefix}.url`,
+      messageKey: "miniapps.editor.validation.urlRequired",
+    });
+  } else if (!HTTP_URL_SCHEME_RE.test(spec.url.trim())) {
+    issues.push({
+      widgetId,
+      field: `${prefix}.url`,
+      messageKey: "miniapps.editor.validation.urlScheme",
+    });
+  } else {
+    checkRefs(
+      issues,
+      spec.url,
+      widgetId,
+      `${prefix}.url`,
+      artifactNames,
+      new Set<string>(),
+    );
+  }
+  for (const [key, value] of Object.entries(spec.headers ?? {})) {
+    if (key.trim() === "") {
+      issues.push({
+        widgetId,
+        field: `${prefix}.headers`,
+        messageKey: "miniapps.editor.validation.headerKeyRequired",
+      });
+    }
+    checkRefs(
+      issues,
+      value,
+      widgetId,
+      `${prefix}.headers`,
+      artifactNames,
+      new Set<string>(),
+    );
+  }
+  if (spec.method === "GET" && (spec.body ?? "").trim() !== "") {
+    issues.push({
+      widgetId,
+      field: `${prefix}.body`,
+      messageKey: "miniapps.editor.validation.bodyPostOnly",
+    });
+    return;
+  }
+  if (spec.body !== undefined) {
+    checkRefs(
+      issues,
+      spec.body,
+      widgetId,
+      `${prefix}.body`,
+      artifactNames,
+      new Set<string>(),
+    );
+  }
+}
+
+/**
  * Validate one action (a button's `action`, or a toggle's `onAction` /
  * `offAction`). `prefix` names the field path segment (`"action"`,
  * `"onAction"`, `"offAction"`).
@@ -160,6 +296,10 @@ function validateAction(
         messageKey: "miniapps.editor.validation.commandRequired",
       });
     }
+    return;
+  }
+  if (action.kind === "http") {
+    validateHttpSpec(issues, action, widgetId, prefix, artifactNames);
     return;
   }
   const declared = declaredVariableNames(action);
@@ -223,6 +363,10 @@ function validateSource(
     }
     return;
   }
+  if (source.kind === "http") {
+    validateHttpSpec(issues, source, widgetId, prefix, artifactNames);
+    return;
+  }
   if (source.script.trim() === "") {
     issues.push({
       widgetId,
@@ -253,6 +397,21 @@ function validateMapping(
   widgetId: string,
   prefix: string,
 ): void {
+  // Numeric bands: every lower bound must be a finite number — a NaN/∞
+  // threshold can never match and would silently dead-colour the band.
+  if (mapping.mode === "numeric") {
+    const thresholds = mapping.numericThresholds ?? [];
+    thresholds.forEach((threshold, index) => {
+      if (Number.isFinite(threshold.from)) return;
+      issues.push({
+        widgetId,
+        field: `${prefix}.numericThresholds.from`,
+        messageKey: "miniapps.editor.validation.thresholdFromRequired",
+        params: { index: String(index + 1) },
+      });
+    });
+    return;
+  }
   if (mapping.mode !== "mapped") return;
   const rules = mapping.rules ?? [];
   rules.forEach((rule, index) => {
@@ -280,6 +439,351 @@ function validateMapping(
 }
 
 /**
+ * Validate a `status` widget's optional notify config (W5). Rules:
+ * - at least one rule with a non-empty `match` (an all-empty config would
+ *   never fire and is almost certainly an unfinished draft);
+ * - every rule's `matchMode: "regex"` pattern must compile (same rule as
+ *   mapping rules);
+ * - `title` / `body` must be non-empty (an empty notification is noise);
+ * - `${name}` references in title/body resolve against panel artifacts —
+ *   the kernel command resolves them with `core/parser.rs`, so an unknown
+ *   name would degrade to a raw template in the notification.
+ */
+function validateNotify(
+  issues: MiniAppValidationIssue[],
+  notify: NonNullable<Extract<MiniAppWidget, { kind: "status" }>["notify"]>,
+  widgetId: string,
+  prefix: string,
+  artifactNames: ReadonlySet<string>,
+): void {
+  const rules = notify.rules ?? [];
+  if (rules.length === 0) {
+    issues.push({
+      widgetId,
+      field: `${prefix}.rules`,
+      messageKey: "miniapps.editor.validation.notifyRuleRequired",
+    });
+  }
+  rules.forEach((rule, index) => {
+    if (rule.match.trim() === "") {
+      issues.push({
+        widgetId,
+        field: `${prefix}.rules.match`,
+        messageKey: "miniapps.editor.validation.notifyRuleMatchRequired",
+        params: { index: String(index + 1) },
+      });
+      return;
+    }
+    if (rule.matchMode !== "regex") return;
+    try {
+      new RegExp(rule.match);
+    } catch {
+      issues.push({
+        widgetId,
+        field: `${prefix}.rules.regex`,
+        messageKey: "miniapps.editor.validation.invalidRegex",
+        params: { index: String(index + 1) },
+      });
+    }
+  });
+  if (notify.title.trim() === "") {
+    issues.push({
+      widgetId,
+      field: `${prefix}.title`,
+      messageKey: "miniapps.editor.validation.notifyTitleRequired",
+    });
+  } else {
+    checkRefs(
+      issues,
+      notify.title,
+      widgetId,
+      `${prefix}.title`,
+      artifactNames,
+      new Set<string>(),
+    );
+  }
+  if (notify.body.trim() === "") {
+    issues.push({
+      widgetId,
+      field: `${prefix}.body`,
+      messageKey: "miniapps.editor.validation.notifyBodyRequired",
+    });
+  } else {
+    checkRefs(
+      issues,
+      notify.body,
+      widgetId,
+      `${prefix}.body`,
+      artifactNames,
+      new Set<string>(),
+    );
+  }
+}
+
+/** Shared bounds check for a numeric scale (`slider` range, gauge scale):
+  * finite bounds with `min < max`. */
+function validateRangeBounds(
+  issues: MiniAppValidationIssue[],
+  min: number,
+  max: number,
+  widgetId: string,
+  minField: string,
+  maxField: string,
+): boolean {
+  if (!Number.isFinite(min)) {
+    issues.push({
+      widgetId,
+      field: minField,
+      messageKey: "miniapps.editor.validation.numberRequired",
+    });
+  }
+  if (!Number.isFinite(max)) {
+    issues.push({
+      widgetId,
+      field: maxField,
+      messageKey: "miniapps.editor.validation.numberRequired",
+    });
+  }
+  if (!Number.isFinite(min) || !Number.isFinite(max)) return false;
+  if (min >= max) {
+    issues.push({
+      widgetId,
+      field: maxField,
+      messageKey: "miniapps.editor.validation.sliderRange",
+    });
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Validate a value widget's `targetArtifact`: it must name an artifact
+ * declared by a sibling artifact widget, so the value actually lands in the
+ * runner's artifact map (and from there into `${name}` resolution). An
+ * unknown name is the value-widget analogue of a broken `commandRef`.
+ */
+function validateTargetArtifact(
+  issues: MiniAppValidationIssue[],
+  targetArtifact: string,
+  widgetId: string,
+  artifactNames: ReadonlySet<string>,
+): void {
+  if (targetArtifact.trim() === "") {
+    issues.push({
+      widgetId,
+      field: FIELD_TARGET_ARTIFACT,
+      messageKey: "miniapps.editor.validation.targetArtifactRequired",
+    });
+    return;
+  }
+  if (!artifactNames.has(targetArtifact)) {
+    issues.push({
+      widgetId,
+      field: FIELD_TARGET_ARTIFACT,
+      messageKey: "miniapps.editor.validation.targetArtifactUnknown",
+      params: { name: targetArtifact },
+    });
+  }
+}
+
+/**
+ * Validate the shared option list of a select/checklist widget: at least one
+ * option, every option's `label` non-empty (it is what the user sees), and
+ * the list bounded by {@link WIDGET_OPTIONS_MAX}. An empty `value` is legal —
+ * the renderer falls back to `label` as the value written to the artifact.
+ */
+function validateOptions(
+  issues: MiniAppValidationIssue[],
+  options: ReadonlyArray<{ value: string; label: string }>,
+  widgetId: string,
+): void {
+  if (options.length === 0) {
+    issues.push({
+      widgetId,
+      field: FIELD_OPTIONS,
+      messageKey: "miniapps.editor.validation.optionsRequired",
+    });
+    return;
+  }
+  if (options.length > WIDGET_OPTIONS_MAX) {
+    issues.push({
+      widgetId,
+      field: FIELD_OPTIONS,
+      messageKey: "miniapps.editor.validation.optionsTooMany",
+      params: { max: String(WIDGET_OPTIONS_MAX) },
+    });
+  }
+  options.forEach((option, index) => {
+    if (option.label.trim() === "") {
+      issues.push({
+        widgetId,
+        field: `${FIELD_OPTIONS}.label`,
+        messageKey: "miniapps.editor.validation.optionLabelRequired",
+        params: { index: String(index + 1) },
+      });
+    }
+    // A comma in the VALUE would corrupt the checklist round-trip: values
+    // are joined with ", " into the artifact and split back on "," at
+    // render, so "a,b" re-parses as two phantom entries. The join separator
+    // is a documented convention; validation keeps authoring inside it.
+    if (option.value.includes(",")) {
+      issues.push({
+        widgetId,
+        field: `${FIELD_OPTIONS}.value`,
+        messageKey: "miniapps.editor.validation.optionValueComma",
+        params: { index: String(index + 1) },
+      });
+    }
+  });
+}
+
+/**
+ * Validate a table widget's probe source, column list, and row actions.
+ *
+ * - the source follows the shared {@link validateSource} rules;
+ * - at least one column; every column `name` is a valid identifier (the
+ *   same alphabet as an artifact name — it becomes the `row.<name>`
+ *   variable key substituted by Rust's `core/parser.rs`) and unique;
+ * - every column `index` is a finite non-negative cell position;
+ * - at most {@link TABLE_ROW_ACTIONS_MAX} actions, each with a non-empty
+ *   `label` and `script`.
+ *
+ * `${row.<col>}` references inside an action script are NOT checked here:
+ * `VAR_RE`'s grammar does not span the dot, so the reference is invisible
+ * to {@link checkRefs} (never a false unknownRef), and a typo'd column
+ * fails only that action's run at click time (Rust `MissingVariable`) —
+ * exactly the "one action fails, the panel survives" contract.
+ */
+function validateTable(
+  issues: MiniAppValidationIssue[],
+  widget: Extract<MiniAppWidget, { kind: "table" }>,
+  artifactNames: ReadonlySet<string>,
+): void {
+  validateSource(issues, widget.source, widget.id, "source", artifactNames);
+
+  if (widget.columns.length === 0) {
+    issues.push({
+      widgetId: widget.id,
+      field: FIELD_COLUMNS,
+      messageKey: "miniapps.editor.validation.columnsRequired",
+    });
+  }
+  const nameCounts = new Map<string, number>();
+  for (const column of widget.columns) {
+    nameCounts.set(column.name, (nameCounts.get(column.name) ?? 0) + 1);
+  }
+  widget.columns.forEach((column, index) => {
+    const rowParams = { index: String(index + 1) };
+    if (column.name.trim() === "") {
+      issues.push({
+        widgetId: widget.id,
+        field: `${FIELD_COLUMNS}.name`,
+        messageKey: "miniapps.editor.validation.columnNameRequired",
+        params: rowParams,
+      });
+    } else if (!ARTIFACT_NAME_PATTERN.test(column.name)) {
+      issues.push({
+        widgetId: widget.id,
+        field: `${FIELD_COLUMNS}.name`,
+        messageKey: "miniapps.editor.validation.columnNameInvalid",
+        params: rowParams,
+      });
+    } else if ((nameCounts.get(column.name) ?? 0) > 1) {
+      issues.push({
+        widgetId: widget.id,
+        field: `${FIELD_COLUMNS}.name`,
+        messageKey: "miniapps.editor.validation.duplicateColumnName",
+        params: { ...rowParams, name: column.name },
+      });
+    }
+    if (!Number.isFinite(column.index) || column.index < 0) {
+      issues.push({
+        widgetId: widget.id,
+        field: `${FIELD_COLUMNS}.index`,
+        messageKey: "miniapps.editor.validation.columnIndexInvalid",
+        params: rowParams,
+      });
+    }
+  });
+
+  if (widget.rowActions.length > TABLE_ROW_ACTIONS_MAX) {
+    issues.push({
+      widgetId: widget.id,
+      field: FIELD_ROW_ACTIONS,
+      messageKey: "miniapps.editor.validation.rowActionsTooMany",
+      params: { max: String(TABLE_ROW_ACTIONS_MAX) },
+    });
+  }
+  widget.rowActions.forEach((action, index) => {
+    const rowParams = { index: String(index + 1) };
+    if (action.label.trim() === "") {
+      issues.push({
+        widgetId: widget.id,
+        field: `${FIELD_ROW_ACTIONS}.label`,
+        messageKey: "miniapps.editor.validation.rowActionLabelRequired",
+        params: rowParams,
+      });
+    }
+    if (action.script.trim() === "") {
+      issues.push({
+        widgetId: widget.id,
+        field: `${FIELD_ROW_ACTIONS}.script`,
+        messageKey: "miniapps.editor.validation.rowActionScriptRequired",
+        params: rowParams,
+      });
+    } else {
+      // Row variables (`${row.pid}`) are invisible to VAR_RE (dot not in
+      // its grammar); panel-artifact refs still get the standard check.
+      checkRefs(
+        issues,
+        action.script,
+        widget.id,
+        `${FIELD_ROW_ACTIONS}.script`,
+        artifactNames,
+        new Set<string>(),
+      );
+    }
+  });
+}
+
+/**
+ * Validate a slider's numeric range: finite bounds with `min < max`, and a
+ * positive `step` that actually divides into the range (a `step` larger than
+ * the range would make every position snap to `min`, silently ignoring the
+ * author's intent).
+ */
+function validateSliderRange(
+  issues: MiniAppValidationIssue[],
+  min: number,
+  max: number,
+  step: number,
+  widgetId: string,
+): void {
+  const boundsOk = validateRangeBounds(
+    issues,
+    min,
+    max,
+    widgetId,
+    FIELD_SLIDER_MIN,
+    FIELD_SLIDER_MAX,
+  );
+  if (!boundsOk) return;
+  if (!Number.isFinite(step) || step <= 0) {
+    issues.push({
+      widgetId,
+      field: FIELD_SLIDER_STEP,
+      messageKey: "miniapps.editor.validation.sliderStep",
+    });
+  } else if (step > max - min) {
+    issues.push({
+      widgetId,
+      field: FIELD_SLIDER_STEP,
+      messageKey: "miniapps.editor.validation.sliderStepRange",
+    });
+  }
+}
+
+/**
  * Validate a whole mini-app draft. Returns every problem found, in document
  * order (mini-app level first, then per widget in layout order). An empty
  * array means the draft is safe to persist.
@@ -288,9 +792,11 @@ function validateMapping(
  * - the mini-app `name` is non-empty;
  * - every widget `label` is non-empty;
  * - a `commandRef` action/source names a command; an `inline` one has a script;
+ * - an `http` action/source has an http(s) `url`, and a `body` only for POST;
  * - an artifact `name` is non-empty, a valid identifier, and unique;
  * - a `secret`-variant artifact never has `persist: true`;
  * - a `mapped` mapping's rules all carry a non-empty `match`;
+ * - a `table` has ≥1 well-named column and ≤ bounded row actions;
  * - every `${ref}` token resolves to a panel artifact or a declared variable.
  */
 export function validateMiniApp(draft: MiniApp): MiniAppValidationIssue[] {
@@ -340,6 +846,16 @@ export function validateMiniApp(draft: MiniApp): MiniAppValidationIssue[] {
     switch (widget.kind) {
       case "button":
         validateAction(issues, widget.action, widget.id, "action", artifactNames);
+        if (widget.confirm !== undefined) {
+          checkRefs(
+            issues,
+            widget.confirm,
+            widget.id,
+            FIELD_CONFIRM,
+            artifactNames,
+            new Set<string>(),
+          );
+        }
         break;
       case "toggle":
         validateAction(
@@ -370,6 +886,15 @@ export function validateMiniApp(draft: MiniApp): MiniAppValidationIssue[] {
       case "status":
         validateSource(issues, widget.source, widget.id, "source", artifactNames);
         validateMapping(issues, widget.mapping, widget.id, "mapping");
+        if (widget.notify !== undefined) {
+          validateNotify(
+            issues,
+            widget.notify,
+            widget.id,
+            FIELD_NOTIFY,
+            artifactNames,
+          );
+        }
         break;
       case "artifact": {
         if (widget.name.trim() === "") {
@@ -447,6 +972,116 @@ export function validateMiniApp(draft: MiniApp): MiniAppValidationIssue[] {
               max: String(TEXT_FONT_SIZE_MAX),
             },
           });
+        }
+        break;
+      }
+      case "slider": {
+        validateTargetArtifact(
+          issues,
+          widget.targetArtifact,
+          widget.id,
+          artifactNames,
+        );
+        validateSliderRange(
+          issues,
+          widget.min,
+          widget.max,
+          widget.step,
+          widget.id,
+        );
+        break;
+      }
+      case "select":
+      case "checklist": {
+        validateTargetArtifact(
+          issues,
+          widget.targetArtifact,
+          widget.id,
+          artifactNames,
+        );
+        validateOptions(issues, widget.options, widget.id);
+        break;
+      }
+      case "gauge": {
+        validateSource(issues, widget.source, widget.id, "source", artifactNames);
+        validateMapping(issues, widget.mapping, widget.id, "mapping");
+        validateRangeBounds(
+          issues,
+          widget.min,
+          widget.max,
+          widget.id,
+          FIELD_GAUGE_MIN,
+          FIELD_GAUGE_MAX,
+        );
+        break;
+      }
+      case "sparkline": {
+        validateSource(issues, widget.source, widget.id, "source", artifactNames);
+        validateMapping(issues, widget.mapping, widget.id, "mapping");
+        const depth = widget.historyDepth;
+        if (
+          !Number.isFinite(depth) ||
+          depth < SPARKLINE_DEPTH_MIN ||
+          depth > SPARKLINE_DEPTH_MAX
+        ) {
+          issues.push({
+            widgetId: widget.id,
+            field: FIELD_HISTORY_DEPTH,
+            messageKey: "miniapps.editor.validation.historyDepthRange",
+            params: {
+              min: String(SPARKLINE_DEPTH_MIN),
+              max: String(SPARKLINE_DEPTH_MAX),
+            },
+          });
+        }
+        break;
+      }
+      case "table": {
+        validateTable(issues, widget, artifactNames);
+        break;
+      }
+      case "log-viewer": {
+        validateSource(issues, widget.source, widget.id, "source", artifactNames);
+        const maxLines = widget.maxLines;
+        if (
+          !Number.isFinite(maxLines) ||
+          maxLines < LOG_MAX_LINES_MIN ||
+          maxLines > LOG_MAX_LINES_MAX
+        ) {
+          issues.push({
+            widgetId: widget.id,
+            field: FIELD_MAX_LINES,
+            messageKey: "miniapps.editor.validation.logMaxLinesRange",
+            params: {
+              min: String(LOG_MAX_LINES_MIN),
+              max: String(LOG_MAX_LINES_MAX),
+            },
+          });
+        }
+        break;
+      }
+      case "link": {
+        if (widget.url.trim() === "") {
+          issues.push({
+            widgetId: widget.id,
+            field: FIELD_URL,
+            messageKey: "miniapps.editor.validation.urlRequired",
+          });
+        } else if (!HTTP_URL_SCHEME_RE.test(widget.url.trim())) {
+          issues.push({
+            widgetId: widget.id,
+            field: FIELD_URL,
+            messageKey: "miniapps.editor.validation.urlScheme",
+          });
+        } else {
+          checkRefs(
+            issues,
+            widget.url,
+            widget.id,
+            FIELD_URL,
+            artifactNames,
+            new Set<string>(),
+          );
         }
         break;
       }

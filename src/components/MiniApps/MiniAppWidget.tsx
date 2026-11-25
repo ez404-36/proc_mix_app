@@ -1,19 +1,34 @@
-import { useEffect, useRef, useState } from "react";
-import type { ChangeEvent, CSSProperties, ReactElement } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type {
+  ChangeEvent,
+  CSSProperties,
+  ReactElement,
+  ReactNode,
+} from "react";
 import { Message } from "@arco-design/web-react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import { openPath } from "@tauri-apps/plugin-opener";
+import { openPath, openUrl } from "@tauri-apps/plugin-opener";
 import { pickArtifactPath } from "../../services/miniappPathPicker";
 import type { Command } from "../../types";
-import type { MiniAppAction, StatusSource, WidgetStyle } from "../../types";
+import type {
+  MiniAppAction,
+  StatusSource,
+  WidgetStyle,
+} from "../../types";
 // Alias the domain type so the exported component can keep the same name
 // (`MiniAppWidget`) the runner imports, without shadowing the type within
 // this file. The two are structurally identical for consumers.
 import type { MiniAppWidget as WidgetSpec } from "../../types";
 import { useCommandStore } from "../../stores/commandStore";
 import { triggerCommandRun } from "../../services/commandRunner";
-import type { StatusResult } from "../../services/miniappStatusPoller";
+import {
+  extractNumber,
+  formatNumber,
+  resolveThresholdColor,
+  type StatusResult,
+} from "../../services/miniappStatusPoller";
+import { runMiniAppHttpAction } from "../../utils/miniappRepository";
 import { resolveArtifactValues } from "../../utils/resolveArtifactValues";
 import { renderIcon } from "../../utils/iconRenderer";
 import {
@@ -23,8 +38,15 @@ import {
 } from "../../utils/miniappInlineCommand";
 import { makeMiniAppExecutionId } from "../../utils/miniappExecutionId";
 import { resolveToggleOnState } from "../../utils/miniappToggleState";
+import {
+  parseTableRows,
+  type TableRowValues,
+} from "../../utils/miniappTable";
+import { ConfirmDialog } from "../ConfirmDialog";
+import { AnsiText } from "../AnsiText";
 import { ToggleSwitch } from "../ToggleSwitch/ToggleSwitch";
 import {
+  ClearIcon,
   ExportIcon,
   EyeIcon,
   EyeOffIcon,
@@ -155,6 +177,12 @@ function resolveActionCommand(
   commands: Command[],
   artifactSpecs: ReadonlyArray<ArtifactSpecSource>,
 ): Command | null {
+  if (action.kind === "http") {
+    // Unreachable via runWidgetAction (it intercepts http first); a caller
+    // that skips the interception gets a visibly broken action instead of a
+    // crash here.
+    return null;
+  }
   if (action.kind === "commandRef") {
     const found = commands.find((c) => c.id === action.commandId);
     return found !== undefined
@@ -238,6 +266,20 @@ async function runWidgetAction(
   onExecutionStarted?: (executionId: string) => void,
   miniAppId?: string,
 ): Promise<void> {
+  if (action.kind === "http") {
+    // HTTP actions never become a `Command`: the kernel's http probe does
+    // the ${name} substitution, bounds the body, and redacts secrets.
+    try {
+      await runMiniAppHttpAction(action, variableValues ?? {});
+      onActionComplete?.();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      Message.error(
+        t("miniapps.runner.runFailed", { defaultValue: message, message }),
+      );
+    }
+    return;
+  }
   const cmd = resolveActionCommand(action, commands, artifactSpecs);
   if (cmd === null) {
     Message.error(t("miniapps.runner.commandNotFound"));
@@ -335,9 +377,15 @@ function ButtonWidget({
   // `isRunning` covers the IPC/spawn call itself; `hasActiveExecution` keeps
   // the same UI state for the whole lifetime of the spawned process.
   const isButtonRunning = isRunning || hasActiveExecution;
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  // `${artifact}` references resolve at click time, i.e. against the values
+  // on screen when the button was pressed.
+  const resolvedConfirm =
+    widget.confirm === undefined
+      ? ""
+      : resolveArtifactValues(widget.confirm, valuesMap, artifactNames);
 
-  const handleClick = (): void => {
-    if (isButtonRunning || isBroken) return;
+  const startAction = (): void => {
     setIsRunning(true);
     void (async (): Promise<void> => {
       try {
@@ -355,6 +403,17 @@ function ButtonWidget({
         setIsRunning(false);
       }
     })();
+  };
+
+  const handleClick = (): void => {
+    if (isButtonRunning || isBroken) return;
+    // A non-empty confirm prompt intercepts the click: the dialog (portalled
+    // to THIS window's `document.body`) decides whether the run starts.
+    if (resolvedConfirm.trim() !== "") {
+      setConfirmOpen(true);
+      return;
+    }
+    startAction();
   };
 
   // A configured `icon` (emoji or data URI) replaces the default run glyph;
@@ -382,6 +441,16 @@ function ButtonWidget({
         <span>{resolvedLabel}</span>
       </button>
       {isBroken ? <BrokenRefMarker label={brokenLabel} /> : null}
+      <ConfirmDialog
+        open={confirmOpen}
+        title={resolvedLabel}
+        message={resolvedConfirm}
+        onConfirm={() => {
+          setConfirmOpen(false);
+          startAction();
+        }}
+        onCancel={() => setConfirmOpen(false)}
+      />
     </span>
   );
 }
@@ -604,7 +673,11 @@ function ToggleWidget({
   ) : null;
 
   return (
-    <div className="miniapp-widget__toggle">
+    <div
+      className={`miniapp-widget__toggle${
+        pendingAction !== null ? " is-pending" : ""
+      }`}
+    >
       <ToggleSwitch
         checked={isOn}
         onChange={handleSwitchChange}
@@ -934,6 +1007,698 @@ function ArtifactWidget({
   );
 }
 
+// --- probe-widget shared chrome --------------------------------------------
+
+/** The slice of a widget spec the probe hook needs: every polling widget
+ *  (status / gauge / sparkline / table / log-viewer) carries a display label
+ *  and a `StatusSource`. Structural — narrowed variants satisfy it. */
+interface ProbeWidgetSpec {
+  label: string;
+  source: StatusSource;
+}
+
+/** Everything the shared chrome and a widget's own content need from the
+ *  probe preamble. */
+interface ProbeView {
+  resolved: StatusResult;
+  resolvedLabel: string;
+  isBroken: boolean;
+  brokenLabel: string;
+}
+
+/**
+ * Shared preamble of every probe-driven widget (translation context, command
+ * store, idle fallback, label resolution, broken-source detection). Pair with
+ * {@link ProbeShell}, which owns the matching broken/error render branch.
+ */
+function useProbeWidget(
+  widget: ProbeWidgetSpec,
+  statusResult: StatusResult | undefined,
+  valuesMap: ReadonlyMap<string, string>,
+  artifactNames: ReadonlySet<string>,
+): ProbeView {
+  const { t } = useTranslation();
+  const commands = useCommandStore((s) => s.commands);
+  const resolved: StatusResult = statusResult ?? { state: "idle" };
+  const resolvedLabel = resolveArtifactValues(
+    widget.label,
+    valuesMap,
+    artifactNames,
+  );
+  const isBroken = !isSourceResolvable(widget.source, commands);
+  const brokenLabel = t("miniapps.runner.brokenCommand");
+  return { resolved, resolvedLabel, isBroken, brokenLabel };
+}
+
+/**
+ * Shared shell for probe-driven widgets: the card wrapper (dimmed when the
+ * source is broken), the label row, and the broken / probe-error branches —
+ * then the widget's own settled-state content as `children`. The log-viewer
+ * overrides `labelRow` with its header (label + Clear).
+ */
+function ProbeShell({
+  probe,
+  labelRow,
+  children,
+}: {
+  probe: ProbeView;
+  labelRow?: ReactElement;
+  children: ReactNode;
+}): ReactElement {
+  return (
+    <div
+      className={`miniapp-widget__status${probe.isBroken ? " is-broken" : ""}`}
+      title={probe.isBroken ? probe.brokenLabel : undefined}
+    >
+      {labelRow ?? (
+        <span className="miniapp-widget__label">{probe.resolvedLabel}</span>
+      )}
+      {probe.isBroken ? (
+        <span className="miniapp-widget__badge miniapp-widget__badge--error">
+          <StatusCrossIcon />
+          <span>{probe.brokenLabel}</span>
+        </span>
+      ) : probe.resolved.state === "error" ? (
+        <StatusBadge statusResult={probe.resolved} />
+      ) : (
+        children
+      )}
+    </div>
+  );
+}
+
+/**
+ * Shared resolution for the numeric widgets: the extracted number plus its
+ * threshold colour, or `null` when the probe has not settled / carries no
+ * number. Colour comes from `applyStatusMapping`'s numeric branch when it
+ * already resolved one; a raw-/mapped-mode mapping still colours by the
+ * thresholds directly.
+ */
+function resolveNumericTick(
+  statusResult: StatusResult | undefined,
+  thresholds:
+    | ReadonlyArray<{ from: number; color?: string }>
+    | undefined,
+): { value: number; color?: string } | null {
+  if (statusResult === undefined) return null;
+  if (statusResult.state !== "ok") return null;
+  const value = extractNumber(statusResult.rawValue);
+  if (value === null) return null;
+  return {
+    value,
+    color: statusResult.color ?? resolveThresholdColor(value, thresholds),
+  };
+}
+
+/**
+ * The value an option writes into the target artifact: a blank value falls
+ * back to the label.
+ */
+function optionValueFor(option: { value: string; label: string }): string {
+  return option.value.trim() !== "" ? option.value : option.label;
+}
+
+/** Display precision for a slider value: the decimals `step` implies. */
+function sliderDecimals(step: number): number {
+  const text = String(step);
+  const dot = text.indexOf(".");
+  if (dot === -1) return 0;
+  return Math.min(text.length - dot - 1, 6);
+}
+
+/** Current numeric slider position from the stored value: non-numeric falls
+ *  back to `min`; out-of-range is clamped. */
+function sliderPosition(
+  stored: string | undefined,
+  min: number,
+  max: number,
+): number {
+  if (stored === undefined || stored.trim() === "") return min;
+  const parsed = Number.parseFloat(stored);
+  if (!Number.isFinite(parsed)) return min;
+  return Math.min(Math.max(parsed, min), max);
+}
+
+interface SliderWidgetProps extends ArtifactContext {
+  widget: Extract<WidgetSpec, { kind: "slider" }>;
+}
+
+/** Numeric slider bound to a target artifact (W1). */
+function SliderWidget({
+  widget,
+  artifactValues,
+  onArtifactChange,
+  artifactNames,
+  valuesMap,
+}: SliderWidgetProps): ReactElement {
+  const stored = artifactValues[widget.targetArtifact];
+  const position = sliderPosition(stored, widget.min, widget.max);
+  const decimals = sliderDecimals(widget.step);
+  const resolvedLabel = resolveArtifactValues(
+    widget.label,
+    valuesMap,
+    artifactNames,
+  );
+  return (
+    <div className="miniapp-widget__slider">
+      <span className="miniapp-widget__label">{resolvedLabel}</span>
+      <div className="miniapp-widget__slider-row">
+        <input
+          type="range"
+          className="miniapp-widget__range-input"
+          min={widget.min}
+          max={widget.max}
+          step={widget.step}
+          value={position}
+          aria-label={resolvedLabel}
+          onChange={(event) => {
+            onArtifactChange(widget.targetArtifact, event.target.value);
+          }}
+        />
+        <span className="miniapp-widget__slider-value">
+          {position.toFixed(decimals)}
+          {widget.unit ?? ""}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+interface SelectWidgetProps extends ArtifactContext {
+  widget: Extract<WidgetSpec, { kind: "select" }>;
+}
+
+/** Single-choice dropdown bound to a target artifact (W1). A stored value
+ *  that matches no option shows as unselected. */
+function SelectWidget({
+  widget,
+  artifactValues,
+  onArtifactChange,
+  artifactNames,
+  valuesMap,
+}: SelectWidgetProps): ReactElement {
+  const stored = artifactValues[widget.targetArtifact] ?? "";
+  const resolvedLabel = resolveArtifactValues(
+    widget.label,
+    valuesMap,
+    artifactNames,
+  );
+  return (
+    <div className="miniapp-widget__select">
+      <span className="miniapp-widget__label">{resolvedLabel}</span>
+      <select
+        className="input miniapp-widget__select-input"
+        value={stored}
+        aria-label={resolvedLabel}
+        onChange={(event) => {
+          onArtifactChange(widget.targetArtifact, event.target.value);
+        }}
+      >
+        <option value="">—</option>
+        {widget.options.map((option, index) => (
+          <option key={index} value={optionValueFor(option)}>
+            {option.label}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+}
+
+interface ChecklistWidgetProps extends ArtifactContext {
+  widget: Extract<WidgetSpec, { kind: "checklist" }>;
+}
+
+/** Multi-choice checkbox list bound to a target artifact: checked values
+ *  joined with `", "` (W1). */
+function ChecklistWidget({
+  widget,
+  artifactValues,
+  onArtifactChange,
+  artifactNames,
+  valuesMap,
+}: ChecklistWidgetProps): ReactElement {
+  const stored = artifactValues[widget.targetArtifact] ?? "";
+  const checked = new Set(
+    stored.length > 0 ? stored.split(",").map((part) => part.trim()) : [],
+  );
+  const resolvedLabel = resolveArtifactValues(
+    widget.label,
+    valuesMap,
+    artifactNames,
+  );
+  const toggleOption = (value: string, isChecked: boolean): void => {
+    const next = new Set(checked);
+    if (isChecked) {
+      next.add(value);
+    } else {
+      next.delete(value);
+    }
+    onArtifactChange(widget.targetArtifact, [...next].join(", "));
+  };
+  return (
+    <div
+      className="miniapp-widget__checklist"
+      role="group"
+      aria-label={resolvedLabel}
+    >
+      <span className="miniapp-widget__label">{resolvedLabel}</span>
+      {widget.options.map((option, index) => {
+        const value = optionValueFor(option);
+        return (
+          <label className="miniapp-widget__check-row" key={index}>
+            <input
+              type="checkbox"
+              checked={checked.has(value)}
+              onChange={(event) => {
+                toggleOption(value, event.target.checked);
+              }}
+            />
+            <span>{option.label}</span>
+          </label>
+        );
+      })}
+    </div>
+  );
+}
+
+interface GaugeWidgetProps extends ArtifactContext {
+  widget: Extract<WidgetSpec, { kind: "gauge" }>;
+  statusResult?: StatusResult;
+}
+
+/** Numeric gauge on a fixed scale (W2): threshold-coloured bar + readout. */
+function GaugeWidget({
+  widget,
+  statusResult,
+  artifactNames,
+  valuesMap,
+}: GaugeWidgetProps): ReactElement {
+  const probe = useProbeWidget(widget, statusResult, valuesMap, artifactNames);
+  // Bands apply ONLY in numeric mode — mirrors the editor's bands UI.
+  const tick = probe.isBroken
+    ? null
+    : resolveNumericTick(
+        probe.resolved,
+        widget.mapping.mode === "numeric"
+          ? widget.mapping.numericThresholds
+          : undefined,
+      );
+  const range = widget.max - widget.min;
+  const percent =
+    tick === null || range <= 0
+      ? 0
+      : Math.min(
+          Math.max(((tick.value - widget.min) / range) * 100, 0),
+          100,
+        );
+  return (
+    <ProbeShell probe={probe}>
+      <div className="miniapp-widget__gauge">
+        <div
+          className="miniapp-widget__gauge-bar"
+          role="meter"
+          aria-valuemin={widget.min}
+          aria-valuemax={widget.max}
+          aria-valuenow={tick?.value ?? undefined}
+          aria-label={probe.resolvedLabel}
+        >
+          <div
+            className="miniapp-widget__gauge-fill"
+            style={{
+              width: `${percent}%`,
+              ...(tick?.color !== undefined
+                ? { backgroundColor: tick.color }
+                : {}),
+            }}
+          />
+        </div>
+        <span className="miniapp-widget__gauge-value">
+          {tick === null
+            ? "—"
+            : `${formatNumber(tick.value)}${widget.unit ?? ""}`}
+        </span>
+      </div>
+    </ProbeShell>
+  );
+}
+
+/**
+ * Session-scoped sample cap for the sparkline history (runtime clamp).
+ */
+const SPARKLINE_DEPTH_MIN = 2;
+const SPARKLINE_DEPTH_MAX = 120;
+
+interface SparklineWidgetProps extends ArtifactContext {
+  widget: Extract<WidgetSpec, { kind: "sparkline" }>;
+  statusResult?: StatusResult;
+}
+
+/** Numeric value over time (W2): session history, threshold-coloured bars. */
+function SparklineWidget({
+  widget,
+  statusResult,
+  artifactNames,
+  valuesMap,
+}: SparklineWidgetProps): ReactElement {
+  const probe = useProbeWidget(widget, statusResult, valuesMap, artifactNames);
+  const depth = Math.min(
+    Math.max(widget.historyDepth, SPARKLINE_DEPTH_MIN),
+    SPARKLINE_DEPTH_MAX,
+  );
+  // Session history: appended per settled probe, capped at `depth`, held in
+  // component state — NOT persisted. Keyed on the `statusResult` PROP, not a
+  // fallback wrapper (the prop changes identity once per settled tick).
+  const [history, setHistory] = useState<number[]>([]);
+  useEffect(() => {
+    if (probe.isBroken || statusResult?.state !== "ok") return;
+    const value = extractNumber(statusResult.rawValue);
+    if (value === null) return;
+    setHistory((prev) => {
+      const next = [...prev, value];
+      return next.length > depth ? next.slice(next.length - depth) : next;
+    });
+  }, [statusResult, depth, probe.isBroken]);
+  const lo = history.length > 0 ? Math.min(...history) : 0;
+  const hi = history.length > 0 ? Math.max(...history) : 1;
+  const span = hi - lo;
+  const bars =
+    history.length > 0
+      ? history.map((value) => ({
+          value,
+          height: span === 0 ? 50 : Math.max(((value - lo) / span) * 100, 2),
+          color:
+            widget.mapping.mode === "numeric"
+              ? resolveThresholdColor(
+                  value,
+                  widget.mapping.numericThresholds,
+                )
+              : undefined,
+        }))
+      : [];
+  return (
+    <ProbeShell probe={probe}>
+      <div className="miniapp-widget__sparkline">
+        <svg
+          className="miniapp-widget__sparkline-chart"
+          viewBox="0 0 100 40"
+          preserveAspectRatio="none"
+          aria-hidden="true"
+        >
+          {bars.map((bar, index) => (
+            <rect
+              key={index}
+              className="miniapp-widget__sparkline-bar"
+              x={(index * 100) / Math.max(bars.length, 1)}
+              y={40 - (bar.height / 100) * 40}
+              width={100 / Math.max(bars.length, 1) - 1}
+              height={(bar.height / 100) * 40}
+              fill={bar.color ?? "var(--color-primary)"}
+            />
+          ))}
+        </svg>
+        <span className="miniapp-widget__sparkline-value">
+          {history.length === 0
+            ? "—"
+            : `${formatNumber(history[history.length - 1])}${widget.unit ?? ""}`}
+        </span>
+      </div>
+    </ProbeShell>
+  );
+}
+
+interface TableWidgetProps extends ArtifactContext {
+  widget: Extract<WidgetSpec, { kind: "table" }>;
+  statusResult?: StatusResult;
+  onActionComplete?: () => void;
+  onExecutionStarted?: (executionId: string) => void;
+}
+
+/** Data table with per-row actions (W4): probe output parsed by
+ *  `parseTableRows`; row values ride into `RunOptions.variableValues` as
+ *  `row.<column>` keys — the `${row.x}` substitution is entirely Rust's. */
+function TableWidget({
+  widget,
+  statusResult,
+  onActionComplete,
+  onExecutionStarted,
+  artifactNames,
+  valuesMap,
+  executionValues,
+  artifactSpecs,
+  miniAppId,
+}: TableWidgetProps): ReactElement {
+  const { t } = useTranslation();
+  const commands = useCommandStore((s) => s.commands);
+  const probe = useProbeWidget(widget, statusResult, valuesMap, artifactNames);
+  const rows = useMemo(() => {
+    if (probe.isBroken || statusResult?.state !== "ok") return [];
+    return parseTableRows(
+      statusResult.rawValue,
+      widget.columns,
+      widget.delimiter,
+    );
+  }, [probe.isBroken, statusResult, widget.columns, widget.delimiter]);
+  const runRowAction = (
+    action: Extract<WidgetSpec, { kind: "table" }>["rowActions"][number],
+    rowValues: TableRowValues,
+  ): void => {
+    const variableValues: Record<string, string> = { ...executionValues };
+    for (const [name, value] of Object.entries(rowValues)) {
+      variableValues[`row.${name}`] = value;
+    }
+    void runWidgetAction(
+      {
+        kind: "inline",
+        name: action.label,
+        script: action.script,
+        ...(action.shell !== undefined ? { shell: action.shell } : {}),
+        runAsAdmin: action.runAsAdmin ?? false,
+      },
+      commands,
+      t,
+      artifactSpecs,
+      onActionComplete,
+      variableValues,
+      onExecutionStarted,
+      miniAppId,
+    );
+  };
+  const hasActions = widget.rowActions.length > 0;
+  return (
+    <ProbeShell probe={probe}>
+      <div className="miniapp-widget__table">
+        <table className="miniapp-widget__table-grid">
+          <thead>
+            <tr>
+              {widget.columns.map((column, columnIndex) => (
+                <th
+                  key={`${column.name}:${columnIndex}`}
+                  className="miniapp-widget__table-th"
+                >
+                  {column.title ?? column.name}
+                </th>
+              ))}
+              {hasActions ? (
+                <th
+                  className="miniapp-widget__table-th miniapp-widget__table-th--actions"
+                  aria-label={t("miniapps.runner.tableActionsColumn")}
+                />
+              ) : null}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((rowValues, rowIndex) => (
+              <tr key={rowIndex} className="miniapp-widget__table-row">
+                {widget.columns.map((column, columnIndex) => (
+                  <td
+                    key={`${column.name}:${columnIndex}`}
+                    className="miniapp-widget__table-td"
+                  >
+                    {rowValues[column.name]}
+                  </td>
+                ))}
+                {hasActions ? (
+                  <td className="miniapp-widget__table-td miniapp-widget__table-td--actions">
+                    {widget.rowActions.map((action, actionIndex) => {
+                      const icon = renderIcon(action.icon, 16);
+                      return (
+                        <button
+                          key={`${action.label}:${actionIndex}`}
+                          type="button"
+                          className={`btn btn--run${
+                            icon !== null ? " btn--icon" : ""
+                          }`}
+                          aria-label={action.label}
+                          title={action.label}
+                          onClick={() => runRowAction(action, rowValues)}
+                        >
+                          {icon ?? action.label}
+                        </button>
+                      );
+                    })}
+                  </td>
+                ) : null}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </ProbeShell>
+  );
+}
+
+interface LogViewerWidgetProps extends ArtifactContext {
+  widget: Extract<WidgetSpec, { kind: "log-viewer" }>;
+  statusResult?: StatusResult;
+}
+
+const LOG_VIEWER_MAX_LINES_MIN = 1;
+const LOG_VIEWER_MAX_LINES_MAX = 500;
+
+/** Accumulating ANSI log inside the panel (W5): session buffer, cap,
+ *  auto-scroll, clear. */
+function LogViewerWidget({
+  widget,
+  statusResult,
+  artifactNames,
+  valuesMap,
+}: LogViewerWidgetProps): ReactElement {
+  const { t } = useTranslation();
+  const probe = useProbeWidget(widget, statusResult, valuesMap, artifactNames);
+  const maxLines = Math.min(
+    Math.max(widget.maxLines, LOG_VIEWER_MAX_LINES_MIN),
+    LOG_VIEWER_MAX_LINES_MAX,
+  );
+  const [lines, setLines] = useState<string[]>([]);
+  useEffect(() => {
+    if (probe.isBroken || statusResult?.state !== "ok") return;
+    const raw = statusResult.rawValue;
+    const text =
+      typeof raw === "string"
+        ? raw
+        : raw === null || raw === undefined
+          ? ""
+          : String(raw);
+    const appended = text
+      .replace(/\r\n/g, "\n")
+      .replace(/\r/g, "\n")
+      .split("\n");
+    while (appended.length > 0 && appended[appended.length - 1].trim() === "") {
+      appended.pop();
+    }
+    if (appended.length === 0) return;
+    setLines((prev) => {
+      const next = [...prev, ...appended];
+      return next.length > maxLines ? next.slice(next.length - maxLines) : next;
+    });
+  }, [statusResult, maxLines, probe.isBroken]);
+  const logBodyRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!widget.autoScroll) return;
+    const el = logBodyRef.current;
+    if (el !== null) el.scrollTop = el.scrollHeight;
+  }, [lines, widget.autoScroll]);
+  return (
+    <ProbeShell
+      probe={probe}
+      labelRow={
+        <div className="miniapp-widget__log-header">
+          <span className="miniapp-widget__label">{probe.resolvedLabel}</span>
+          <button
+            type="button"
+            className="btn btn--ghost btn--icon miniapp-widget__log-clear"
+            onClick={() => setLines([])}
+            disabled={lines.length === 0}
+            aria-label={t("miniapps.runner.logViewer.clear")}
+            title={t("miniapps.runner.logViewer.clear")}
+          >
+            <ClearIcon />
+          </button>
+        </div>
+      }
+    >
+      <div
+        ref={logBodyRef}
+        className="miniapp-widget__log"
+        role="log"
+        aria-label={probe.resolvedLabel}
+      >
+        {lines.length === 0 ? (
+          <span className="miniapp-widget__log-empty">
+            {t("miniapps.runner.logViewer.empty")}
+          </span>
+        ) : (
+          lines.map((line, index) => (
+            <div key={index} className="miniapp-widget__log-line">
+              <AnsiText text={line} />
+            </div>
+          ))
+        )}
+      </div>
+    </ProbeShell>
+  );
+}
+
+interface LinkWidgetProps extends ArtifactContext {
+  widget: Extract<WidgetSpec, { kind: "link" }>;
+}
+
+/** Clickable URL (W5): display-time `${artifact}` resolution, OS open. */
+function LinkWidget({
+  widget,
+  artifactNames,
+  valuesMap,
+}: LinkWidgetProps): ReactElement {
+  const { t } = useTranslation();
+  const [opening, setOpening] = useState(false);
+  const resolvedLabel = resolveArtifactValues(
+    widget.label,
+    valuesMap,
+    artifactNames,
+  );
+  const resolvedUrl = resolveArtifactValues(
+    widget.url,
+    valuesMap,
+    artifactNames,
+  );
+  const isOpenable = resolvedUrl.trim() !== "";
+  const handleOpen = (): void => {
+    if (opening || !isOpenable) return;
+    setOpening(true);
+    void (async (): Promise<void> => {
+      try {
+        await openUrl(resolvedUrl);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        Message.error(
+          t("miniapps.runner.linkOpenFailed", {
+            defaultValue: message,
+            message,
+          }),
+        );
+      } finally {
+        setOpening(false);
+      }
+    })();
+  };
+  return (
+    <div className="miniapp-widget__link">
+      <span className="miniapp-widget__label">{resolvedLabel}</span>
+      <button
+        type="button"
+        className="btn btn--view miniapp-widget__link-button"
+        onClick={handleOpen}
+        disabled={opening || !isOpenable}
+        title={resolvedUrl}
+      >
+        {opening ? <SpinnerIcon /> : <ExportIcon />}
+        <span>{resolvedUrl}</span>
+      </button>
+    </div>
+  );
+}
+
 interface TextWidgetProps extends ArtifactContext {
   widget: Extract<WidgetSpec, { kind: "text" }>;
 }
@@ -1056,6 +1821,56 @@ export function MiniAppWidget({
       break;
     case "text":
       body = <TextWidget widget={widget} {...sharedContext} />;
+      break;
+    case "slider":
+      body = <SliderWidget widget={widget} {...sharedContext} />;
+      break;
+    case "select":
+      body = <SelectWidget widget={widget} {...sharedContext} />;
+      break;
+    case "checklist":
+      body = <ChecklistWidget widget={widget} {...sharedContext} />;
+      break;
+    case "gauge":
+      body = (
+        <GaugeWidget
+          widget={widget}
+          statusResult={statusResult}
+          {...sharedContext}
+        />
+      );
+      break;
+    case "sparkline":
+      body = (
+        <SparklineWidget
+          widget={widget}
+          statusResult={statusResult}
+          {...sharedContext}
+        />
+      );
+      break;
+    case "table":
+      body = (
+        <TableWidget
+          widget={widget}
+          statusResult={statusResult}
+          onActionComplete={onActionComplete}
+          onExecutionStarted={onExecutionStarted}
+          {...sharedContext}
+        />
+      );
+      break;
+    case "log-viewer":
+      body = (
+        <LogViewerWidget
+          widget={widget}
+          statusResult={statusResult}
+          {...sharedContext}
+        />
+      );
+      break;
+    case "link":
+      body = <LinkWidget widget={widget} {...sharedContext} />;
       break;
   }
 
