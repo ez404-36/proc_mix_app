@@ -1,4 +1,4 @@
-import { StatusBadge } from "./StatusWidget";
+import { StatusBadge } from "./shared";
 import { ArtifactContext, BrokenRefMarker, isActionRunnable, isSourceResolvable, runWidgetAction } from "./shared";
 import { type StatusResult } from "../../../services/miniappStatusPoller";
 import { useCommandStore } from "../../../stores/commandStore";
