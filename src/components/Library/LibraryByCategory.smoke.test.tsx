@@ -190,7 +190,13 @@ function resetStores(): void {
 function stageFixture(): void {
   useCommandStore.setState({
     commands: [
-      makeCommand({ id: "c-build", categoryId: "Build" }),
+      makeCommand({ id: "c-build", categoryId: "Build", tags: ["deploy"] }),
+      makeCommand({
+        id: "c-net",
+        name: "Ping host",
+        categoryId: "Net",
+        tags: ["vpn"],
+      }),
       makeCommand({ id: "c-loose", name: "Loose command" }),
     ],
     favorites: [],
@@ -198,7 +204,7 @@ function stageFixture(): void {
     hydrated: true,
   });
   useWorkflowStore.setState({
-    workflows: [makeWorkflow({ categoryId: "Build" })],
+    workflows: [makeWorkflow({ categoryId: "Build", tags: ["ci"] })],
     hydrated: true,
   });
   useScheduleStore.setState({
@@ -298,10 +304,68 @@ describe("Library unified by-category mode", () => {
     // header: the header dropdown already names the filter, so repeating
     // "Uncategorized" as an accordion title would be noise.
     expect(document.querySelector(".list-group__header")).toBeNull();
+    // The loose command carries no tags, so the chips row disappears too.
+    expect(document.querySelector(".library-filter-tags")).toBeNull();
     expect(screen.getByText("Loose command")).toBeTruthy();
     expect(screen.queryByText("Build app")).toBeNull();
     expect(screen.queryByText("Deploy pipeline")).toBeNull();
     expect(screen.queryByText("VPN Panel")).toBeNull();
     expect(screen.queryByText("Nightly backup")).toBeNull();
+  });
+
+  it("tag chips filter every entity type with ANY semantics", async () => {
+    stageFixture();
+    useUIStore.setState({ libraryDisplayMode: "categories" });
+    await renderInCategoriesMode();
+
+    // Chips row renders the tag universe (schedules contribute none).
+    const deployChip = screen.getByRole("button", { name: "deploy" });
+    screen.getByRole("button", { name: "ci" });
+
+    // Selecting "deploy" keeps ONLY entities carrying it: the tagged
+    // command stays; the workflow (different tag), the schedule and the
+    // mini-app (both untagged) and the loose command all drop out.
+    await act(async () => {
+      fireEvent.click(deployChip);
+    });
+    expect(screen.getByText("Build app")).toBeTruthy();
+    expect(screen.queryByText("Deploy pipeline")).toBeNull();
+    expect(screen.queryByText("Nightly backup")).toBeNull();
+    expect(screen.queryByText("VPN Panel")).toBeNull();
+    expect(screen.queryByText("Loose command")).toBeNull();
+
+    // The clear-filters button appears and resets the tag selection.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    });
+    expect(screen.getByText("Deploy pipeline")).toBeTruthy();
+    expect(screen.getByText("Loose command")).toBeTruthy();
+  });
+
+  it("tag chips are scoped to the selected category", async () => {
+    stageFixture();
+    useUIStore.setState({ libraryDisplayMode: "categories" });
+    await renderInCategoriesMode();
+
+    // All categories: the chip universe spans every category.
+    screen.getByRole("button", { name: "deploy" });
+    screen.getByRole("button", { name: "ci" });
+    screen.getByRole("button", { name: "vpn" });
+
+    // Selecting "Net" in the header dropdown scopes the chips to that
+    // category's tags only.
+    act(() => {
+      fireEvent.click(
+        screen.getByRole("button", { name: "Filter by category" }),
+      );
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("option", { name: "Net" }));
+    });
+    screen.getByRole("button", { name: "vpn" });
+    expect(screen.queryByRole("button", { name: "deploy" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "ci" })).toBeNull();
+    expect(screen.getByText("Ping host")).toBeTruthy();
+    expect(screen.queryByText("Build app")).toBeNull();
   });
 });

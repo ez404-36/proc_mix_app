@@ -41,7 +41,14 @@ import { useWorkflowStore } from "../../stores/workflowStore";
 import type { Command, MiniApp, Schedule, Workflow } from "../../types";
 import { getCommandName } from "../../utils/commandLabels";
 import { getMiniAppName } from "../../utils/miniappLabels";
-import { globalCommands } from "../../utils/commandFilters";
+import {
+  collectTagsFrom,
+  filterCommands,
+  globalCommands,
+} from "../../utils/commandFilters";
+import { filterEntities } from "../../utils/libraryFilters";
+import { matchesMiniAppQuery } from "../../utils/miniappFilters";
+import { matchesWorkflowQuery } from "../../utils/workflowFilters";
 import {
   checkCommandBlockers,
   checkWorkflowBlockers,
@@ -103,6 +110,10 @@ export function LibraryByCategory({
   const setMiniappEditorId = useUIStore((s) => s.setMiniappEditorId);
   const setScheduleEditorTarget = useUIStore((s) => s.setScheduleEditorTarget);
   const [query, setQuery] = useState("");
+  // Tag filter (chips row). ANY semantics via the shared `filterEntities`,
+  // like every classic tab. Schedules carry no tags, so they only respond
+  // to the query.
+  const [activeTags, setActiveTags] = useState<string[]>([]);
   // Which category sections are collapsed (by category key, "" =
   // uncategorized). Default-open, same contract as the per-tab grouping.
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(
@@ -152,17 +163,72 @@ export function LibraryByCategory({
   // stay hidden, exactly like the Commands tab).
   const commands = useMemo(() => globalCommands(allCommands), [allCommands]);
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const matches = (name: string): boolean =>
-      q === "" || name.toLowerCase().includes(q);
-    return {
-      commands: commands.filter((c) => matches(getCommandName(c, t))),
-      workflows: workflows.filter((w) => matches(w.name)),
-      schedules: schedules.filter((s) => matches(s.name)),
-      miniapps: miniapps.filter((m) => matches(getMiniAppName(m, t))),
+  // Header category filter applied at ENTITY level ("" = all; the
+  // uncategorized sentinel = blank/whitespace categoryId; otherwise exact
+  // match). Everything below — tag universe, query/tag filtering, buckets —
+  // derives from this slice, so the chips row only offers tags that exist
+  // inside the selected category.
+  const categoryScoped = useMemo(() => {
+    const inScope = (categoryId: string | undefined): boolean => {
+      if (categoryFilter === "") return true;
+      const cat =
+        categoryId !== undefined && categoryId.trim() !== "" ? categoryId : "";
+      if (categoryFilter === UNCATEGORIZED_FILTER) return cat === "";
+      return cat === categoryFilter;
     };
-  }, [commands, workflows, schedules, miniapps, query, t]);
+    return {
+      commands: commands.filter((c) => inScope(c.categoryId)),
+      workflows: workflows.filter((w) => inScope(w.categoryId)),
+      schedules: schedules.filter((s) => inScope(s.categoryId)),
+      miniapps: miniapps.filter((m) => inScope(m.categoryId)),
+    };
+  }, [commands, workflows, schedules, miniapps, categoryFilter]);
+
+  // Tag universe across the tagged entity types (schedules have no tags).
+  const allTags = useMemo(
+    () =>
+      collectTagsFrom(
+        categoryScoped.commands,
+        categoryScoped.workflows,
+        categoryScoped.miniapps,
+      ),
+    [categoryScoped],
+  );
+  // Drop a selected tag that no longer exists so a stale filter can't hide
+  // everything with no way to clear it (same self-healing as the tabs).
+  const effectiveTags = useMemo(
+    () => activeTags.filter((tag) => allTags.includes(tag)),
+    [activeTags, allTags],
+  );
+
+  const filtered = useMemo(() => {
+    // Same query+tags composition as the classic tabs (category is applied
+    // at the bucket level below). Schedules carry no tags, so under an
+    // active tag filter they cannot match ANY semantics and drop out —
+    // equivalent to feeding `tags: []` through `filterEntities`.
+    return {
+      commands: filterCommands(
+        categoryScoped.commands,
+        { query, tags: effectiveTags, category: undefined },
+        t,
+      ),
+      workflows: filterEntities(
+        categoryScoped.workflows,
+        { query, tags: effectiveTags, category: undefined },
+        matchesWorkflowQuery,
+      ),
+      schedules: categoryScoped.schedules.filter((s) => {
+        const q = query.trim().toLowerCase();
+        if (effectiveTags.length > 0) return false;
+        return q === "" || s.name.toLowerCase().includes(q);
+      }),
+      miniapps: filterEntities(
+        categoryScoped.miniapps,
+        { query, tags: effectiveTags, category: undefined },
+        (ma, q) => matchesMiniAppQuery(ma, q, t),
+      ),
+    };
+  }, [categoryScoped, query, effectiveTags, t]);
 
   const buckets = useMemo<CategoryBucket[]>(() => {
     const byKey = new Map<string, CategoryBucket>();
@@ -226,19 +292,9 @@ export function LibraryByCategory({
     return buckets;
   }, [filtered, t]);
 
-  // Apply the header category filter: "" = every bucket; the uncategorized
-  // sentinel = only the synthetic bucket; otherwise only the named bucket.
-  const visibleBuckets = useMemo(() => {
-    if (categoryFilter === "") return buckets;
-    if (categoryFilter === UNCATEGORIZED_FILTER) {
-      return buckets.filter((b) => b.key === "");
-    }
-    return buckets.filter((b) => b.key === categoryFilter);
-  }, [buckets, categoryFilter]);
-
   const totalEntities =
     commands.length + workflows.length + schedules.length + miniapps.length;
-  const visibleCount = visibleBuckets.reduce(
+  const visibleCount = buckets.reduce(
     (sum, b) =>
       sum + b.commands.length + b.workflows.length + b.schedules.length + b.miniapps.length,
     0,
@@ -251,6 +307,19 @@ export function LibraryByCategory({
       else next.add(key);
       return next;
     });
+  };
+
+  const toggleTag = (tag: string): void => {
+    setActiveTags((prev) =>
+      prev.includes(tag) ? prev.filter((t2) => t2 !== tag) : [...prev, tag],
+    );
+  };
+
+  const filtersActive = query.trim() !== "" || effectiveTags.length > 0;
+
+  const clearFilters = (): void => {
+    setQuery("");
+    setActiveTags([]);
   };
 
   // --- Commands -----------------------------------------------------------
@@ -432,6 +501,41 @@ export function LibraryByCategory({
         />
       </div>
 
+      {allTags.length > 0 ? (
+        <div
+          className="library-filter-tags"
+          role="group"
+          aria-label={t("library.filterByTag")}
+        >
+          {allTags.map((tag) => (
+            <button
+              key={tag}
+              type="button"
+              className={`tag-chip tag-chip--filter${
+                effectiveTags.includes(tag) ? " is-active" : ""
+              }`}
+              aria-pressed={effectiveTags.includes(tag)}
+              onClick={() => toggleTag(tag)}
+            >
+              {tag}
+            </button>
+          ))}
+          {/* Always mounted (visibility-hidden while inactive) so its
+              appearance never reflows the chips. */}
+          <button
+            type="button"
+            className={`btn btn--ghost library-filter-clear${
+              filtersActive ? "" : " is-hidden"
+            }`}
+            onClick={clearFilters}
+            tabIndex={filtersActive ? 0 : -1}
+            aria-hidden={!filtersActive}
+          >
+            {t("library.clearFilters")}
+          </button>
+        </div>
+      ) : null}
+
       {totalEntities === 0 ? (
         <div className="empty-state">
           <p>{t("library.categoriesEmpty")}</p>
@@ -439,7 +543,7 @@ export function LibraryByCategory({
       ) : visibleCount === 0 ? (
         <div className="empty-state">{t("library.noResults")}</div>
       ) : (
-        visibleBuckets.map((bucket) =>
+        buckets.map((bucket) =>
           // A specific category filter already names the bucket in the header
           // dropdown — an accordion header repeating that label is noise.
           // Render the bucket's content directly, without the collapsible

@@ -131,15 +131,19 @@ export function LibraryFilterBar<K extends ListSortKey>(
               {tag}
             </button>
           ))}
-          {filtersActive ? (
-            <button
-              type="button"
-              className="btn btn--ghost library-filter-clear"
-              onClick={onClearFilters}
-            >
-              {t("library.clearFilters")}
-            </button>
-          ) : null}
+          {/* Always mounted (visibility-hidden while inactive) so its
+              appearance never reflows the chips. */}
+          <button
+            type="button"
+            className={`btn btn--ghost library-filter-clear${
+              filtersActive ? "" : " is-hidden"
+            }`}
+            onClick={onClearFilters}
+            tabIndex={filtersActive ? 0 : -1}
+            aria-hidden={!filtersActive}
+          >
+            {t("library.clearFilters")}
+          </button>
         </div>
       ) : null}
     </>
