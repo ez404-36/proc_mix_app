@@ -83,7 +83,10 @@
     "clearFilters": "Clear filters",
     "deleteConfirmTitle": "Delete command?",
     "deleteConfirm": "Delete \"{{name}}\"? You can restore it from the History view, though older entries are eventually purged.",
-    "newCommandLabel": "Command"
+    "newCommandLabel": "Command",
+    "modeLists": "Lists",
+    "modeCategories": "By categories",
+    "categoriesEmpty": "Nothing in the library yet. Create something from the Lists view."
   },
   "listView": {
     "controls": "List controls",
@@ -942,6 +945,7 @@
       "editTitle": "Edit schedule",
       "name": "Name",
       "namePlaceholder": "e.g. Nightly backup",
+      "category": "Category",
       "target": "Run target",
       "targetCommand": "Command",
       "targetWorkflow": "Workflow",

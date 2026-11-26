@@ -158,14 +158,28 @@ interface UIState {
   /**
    * Per-list sort + display-mode preferences for the Library Commands /
    * Workflows tabs and the Scheduler list. Persisted so the user's chosen
-   * sort, view mode, page size, and (commands-only) grouping survive
-   * restarts. The current pagination page is NOT held here — it is transient
-   * component state that resets on filter/sort/mode changes.
+   * sort, view mode, page size, and grouping survive restarts. The current
+   * pagination page is NOT held here — it is transient component state that
+   * resets on filter/sort/mode changes.
    */
   commandsView: CommandViewState;
   workflowsView: WorkflowViewState;
   miniappsView: MiniAppViewState;
   schedulesView: ScheduleViewState;
+  /**
+   * Library display mode: `"lists"` renders the classic per-entity tabs;
+   * `"categories"` renders the unified by-category view (every entity type
+   * grouped under its category — the Phase-1 PoC of the "projects" display
+   * mode, see docs/ideas/projects-mode.md). Persisted like the view prefs.
+   */
+  libraryDisplayMode: "lists" | "categories";
+  /**
+   * Category filter for the unified `"categories"` display mode. `""` =
+   * all categories (same sentinel as `ALL_CATEGORIES`); the special
+   * `UNCATEGORIZED_FILTER` sentinel (see LibraryByCategory) selects only
+   * the synthetic uncategorized group.
+   */
+  libraryCategoryFilter: string;
   setView: (v: View) => void;
   setLibraryTab: (tab: LibraryTab) => void;
   setEditorWorkflowId: (id: string | null) => void;
@@ -207,6 +221,10 @@ interface UIState {
   updateMiniappsView: (patch: Partial<MiniAppViewState>) => void;
   /** Merge a partial patch into the Schedules list view preference. */
   updateSchedulesView: (patch: Partial<ScheduleViewState>) => void;
+  /** Switch the Library display mode (lists ↔ unified categories). */
+  setLibraryDisplayMode: (mode: "lists" | "categories") => void;
+  /** Set the unified-view category filter (`""` = all categories). */
+  setLibraryCategoryFilter: (category: string) => void;
 }
 
 /**
@@ -255,6 +273,8 @@ interface PersistedUIState {
   workflowsView: WorkflowViewState;
   miniappsView: MiniAppViewState;
   schedulesView: ScheduleViewState;
+  libraryDisplayMode: "lists" | "categories";
+  libraryCategoryFilter: string;
 }
 
 export const useUIStore = create<UIState>()(
@@ -262,6 +282,8 @@ export const useUIStore = create<UIState>()(
     (set) => ({
       currentView: "home",
       libraryTab: "commands",
+      libraryDisplayMode: "lists",
+      libraryCategoryFilter: "",
       editorWorkflowId: null,
       commandEditorTarget: null,
       commandEditorLiveScript: null,
@@ -345,6 +367,9 @@ export const useUIStore = create<UIState>()(
         set((s) => ({ miniappsView: { ...s.miniappsView, ...patch } })),
       updateSchedulesView: (patch) =>
         set((s) => ({ schedulesView: { ...s.schedulesView, ...patch } })),
+      setLibraryDisplayMode: (mode) => set({ libraryDisplayMode: mode }),
+      setLibraryCategoryFilter: (category) =>
+        set({ libraryCategoryFilter: category }),
     }),
     {
       name: "procmix-ui",
@@ -359,6 +384,8 @@ export const useUIStore = create<UIState>()(
         workflowsView: state.workflowsView,
         miniappsView: state.miniappsView,
         schedulesView: state.schedulesView,
+        libraryDisplayMode: state.libraryDisplayMode,
+        libraryCategoryFilter: state.libraryCategoryFilter,
       }),
     },
   ),

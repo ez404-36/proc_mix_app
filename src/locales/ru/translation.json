@@ -83,7 +83,10 @@
     "clearFilters": "Сбросить фильтры",
     "deleteConfirmTitle": "Удалить команду?",
     "deleteConfirm": "Удалить «{{name}}»? Её можно будет восстановить через раздел «История», но старые записи со временем удаляются.",
-    "newCommandLabel": "Команда"
+    "newCommandLabel": "Команда",
+    "modeLists": "Списки",
+    "modeCategories": "По категориям",
+    "categoriesEmpty": "В библиотеке пока пусто. Создайте что-нибудь в режиме «Списки»."
   },
   "listView": {
     "controls": "Управление списком",
@@ -954,6 +957,7 @@
       "editTitle": "Редактировать расписание",
       "name": "Название",
       "namePlaceholder": "напр. Ночное резервное копирование",
+      "category": "Категория",
       "target": "Что запускать",
       "targetCommand": "Команда",
       "targetWorkflow": "Сценарий",

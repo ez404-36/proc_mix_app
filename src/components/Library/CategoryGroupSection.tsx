@@ -10,6 +10,19 @@ export interface CategoryGroupSectionProps<T> {
   listClassName: string;
   /** Render one item's card, given whether the list is in compact mode. */
   renderItem: (item: T) => ReactElement;
+  /**
+   * Optional custom body. When provided it replaces the default single-grid
+   * `items.map(renderItem)` body — used by the unified "By categories" view
+   * to render per-entity-type subsections inside one category. The default
+   * grid still requires `renderItem`; every existing caller is unchanged.
+   */
+  renderBody?: () => ReactElement;
+  /**
+   * Override the header count. Defaults to `group.items.length`; the
+   * unified "By categories" view passes the cross-type total because its
+   * body is composed of per-type subsections, not `group.items`.
+   */
+  count?: number;
 }
 
 /**
@@ -24,6 +37,8 @@ export function CategoryGroupSection<T>({
   onToggleOpen,
   listClassName,
   renderItem,
+  renderBody,
+  count,
 }: CategoryGroupSectionProps<T>): ReactElement {
   return (
     <section className="list-group">
@@ -37,11 +52,15 @@ export function CategoryGroupSection<T>({
           <ChevronIcon />
         </span>
         {group.label}
-        <span className="list-group__count">{group.items.length}</span>
+        <span className="list-group__count">{count ?? group.items.length}</span>
       </button>
       {isOpen ? (
         <div className="list-group__body">
-          <div className={listClassName}>{group.items.map(renderItem)}</div>
+          {renderBody ? (
+            renderBody()
+          ) : (
+            <div className={listClassName}>{group.items.map(renderItem)}</div>
+          )}
         </div>
       ) : null}
     </section>

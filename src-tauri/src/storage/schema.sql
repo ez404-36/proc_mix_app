@@ -276,6 +276,11 @@ CREATE TABLE IF NOT EXISTS schedules (
   -- How many times to re-run the target after a failed attempt (0 = no
   -- retries). A run succeeds as soon as one attempt exits cleanly.
   max_retries       INTEGER NOT NULL DEFAULT 0,
+  -- Optional category grouping id (Phase-1 PoC of the "projects" display
+  -- mode, v0.17.0). NULL = uncategorized. The companion idempotent ALTER in
+  -- db.rs::ensure_schedules_columns handles databases created before this
+  -- column existed.
+  category_id       TEXT,
   created_at        TEXT NOT NULL,
   updated_at        TEXT NOT NULL,
   last_run_at       TEXT,

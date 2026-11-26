@@ -78,6 +78,11 @@ export interface Schedule {
   timeoutSeconds?: number;
   /** Times to re-run the target after a failed attempt (0 = no retries). */
   maxRetries: number;
+  /**
+   * Optional category grouping id (same vocabulary as the commands' /
+   * workflows' / mini-apps' `categoryId`). `undefined` = uncategorized.
+   */
+  categoryId?: string;
   createdAt: string;
   updatedAt: string;
   lastRunAt?: string;
@@ -129,5 +134,7 @@ export interface NewScheduleInput {
   catchUpPolicy: CatchUpPolicy;
   timeoutSeconds?: number;
   maxRetries: number;
+  /** Optional category name; omit for uncategorized. */
+  categoryId?: string;
   enabled: boolean;
 }

@@ -66,6 +66,7 @@ export interface ScheduleRecord {
   catchUpPolicy: string;
   timeoutSeconds: number | null;
   maxRetries: number;
+  categoryId: string | null;
   createdAt: string;
   updatedAt: string;
   lastRunAt: string | null;
@@ -89,6 +90,7 @@ export function scheduleToRecord(s: Schedule): ScheduleRecord {
     catchUpPolicy: s.catchUpPolicy,
     timeoutSeconds: undefToNull(s.timeoutSeconds),
     maxRetries: s.maxRetries,
+    categoryId: undefToNull(s.categoryId),
     createdAt: s.createdAt,
     updatedAt: s.updatedAt,
     lastRunAt: undefToNull(s.lastRunAt),
@@ -117,6 +119,7 @@ export function recordToSchedule(r: ScheduleRecord): Schedule {
     catchUpPolicy: toCatchUpPolicy(r.catchUpPolicy),
     timeoutSeconds: nullToUndef(r.timeoutSeconds),
     maxRetries: r.maxRetries,
+    categoryId: nullToUndef(r.categoryId),
     createdAt: r.createdAt,
     updatedAt: r.updatedAt,
     lastRunAt: nullToUndef(r.lastRunAt),

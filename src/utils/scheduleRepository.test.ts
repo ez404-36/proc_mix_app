@@ -75,6 +75,7 @@ describe("recordToSchedule", () => {
       catchUpPolicy: "none",
       timeoutSeconds: null,
       maxRetries: 0,
+      categoryId: null,
       createdAt: "2026-06-03T00:00:00Z",
       updatedAt: "2026-06-03T00:00:00Z",
       lastRunAt: null,
@@ -90,6 +91,13 @@ describe("recordToSchedule", () => {
     expect(s.lastRunAt).toBeUndefined();
     expect(s.lastRunStatus).toBeUndefined();
     expect(s.nextRunAt).toBeUndefined();
+    expect(s.categoryId).toBeUndefined();
+  });
+
+  it("carries a non-null categoryId through", () => {
+    expect(recordToSchedule(wire({ categoryId: "cat-1" })).categoryId).toBe(
+      "cat-1",
+    );
   });
 
   it("falls back to command for an unknown target kind", () => {
@@ -127,6 +135,7 @@ describe("round-trip", () => {
     const original = uiSchedule({
       lastRunAt: "2026-06-03T02:00:00Z",
       lastRunStatus: "error",
+      categoryId: "cat-1",
       nextRunAt: "2026-06-04T02:00:00Z",
       runCount: 3,
     });
@@ -168,6 +177,7 @@ describe("IPC wrappers", () => {
         catchUpPolicy: "none",
         timeoutSeconds: 30,
         maxRetries: 0,
+        categoryId: null,
         createdAt: "2026-06-03T00:00:00Z",
         updatedAt: "2026-06-03T00:00:00Z",
         lastRunAt: null,

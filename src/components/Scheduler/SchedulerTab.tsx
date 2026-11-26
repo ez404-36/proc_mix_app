@@ -6,7 +6,6 @@
 
 import { useMemo, useState } from "react";
 import type {
-  ChangeEvent,
   MouseEvent as ReactMouseEvent,
   ReactElement,
 } from "react";
@@ -20,12 +19,15 @@ import {
 import { useScheduleStore } from "../../stores/scheduleStore";
 import { useUIStore } from "../../stores/uiStore";
 import type { Schedule, ScheduleSortKey } from "../../types";
+import { collectCategoriesFrom } from "../../utils/commandFilters";
+import { groupEntitiesByCategory } from "../../utils/groupByCategory";
 import { sortSchedules } from "../../utils/sortLists";
 import { paginate } from "../../utils/paginate";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { useContextMenu } from "../ContextMenu";
 import type { ContextMenuEntry } from "../ContextMenu";
-import { ListControls } from "../ListControls/ListControls";
+import { CategoryGroupSection } from "../Library/CategoryGroupSection";
+import { ALL_CATEGORIES, LibraryFilterBar } from "../Library/LibraryFilterBar";
 import type { SortOption } from "../ListControls/ListControls";
 import { Pagination } from "../Pagination/Pagination";
 import { RunIcon, ViewIcon } from "../icons";
@@ -149,6 +151,12 @@ interface ScheduleCardProps {
   onDelete: (schedule: Schedule) => void;
   /** Render the dense layout: no cron/run details, icon-only Run/View buttons. */
   compact?: boolean;
+  /**
+   * Hide the per-card category chip. Set when the list is grouped BY
+   * category — the group header already names the category, so repeating
+   * it on every card is noise (same contract as the other Library cards).
+   */
+  hideCategory?: boolean;
 }
 
 function buildScheduleCardMenuItems(
@@ -193,7 +201,7 @@ function buildScheduleCardMenuItems(
   ];
 }
 
-function ScheduleCard({
+export function ScheduleCard({
   schedule,
   onView,
   onRun,
@@ -201,6 +209,7 @@ function ScheduleCard({
   onEdit,
   onDelete,
   compact = false,
+  hideCategory = false,
 }: ScheduleCardProps): ReactElement {
   const { t } = useTranslation();
   const { show } = useContextMenu();
@@ -273,6 +282,11 @@ function ScheduleCard({
             ? t("scheduler.form.targetCommand")
             : t("scheduler.form.targetWorkflow")}
         </span>
+        {!hideCategory &&
+        schedule.categoryId !== undefined &&
+        schedule.categoryId.trim() !== "" ? (
+          <span className="category-chip">{schedule.categoryId}</span>
+        ) : null}
         {schedule.lastRunStatus !== undefined ? (
           <span
             className={`history-row__status history-row__status--scheduled-${schedule.lastRunStatus}`}
@@ -335,17 +349,42 @@ export function SchedulerTab(): ReactElement {
   const updateView = useUIStore((s) => s.updateSchedulesView);
 
   const [query, setQuery] = useState("");
+  // Category filter (sentinel "" = all categories, mirroring the other
+  // Library tabs).
+  const [category, setCategory] = useState(ALL_CATEGORIES);
   // Transient table page (1-based); reset on filter/sort/page-size changes.
   const [page, setPage] = useState<number>(1);
+  // Which category sections are collapsed in grouped mode (by category key,
+  // "" = uncategorized). Default-open: a key is collapsed only when present.
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(
+    () => new Set(),
+  );
   const [viewSchedule, setViewSchedule] = useState<Schedule | null>(null);
   // The schedule staged for deletion (awaiting confirmation), or null.
   const [pendingDelete, setPendingDelete] = useState<Schedule | null>(null);
 
+  // Category universe derived from the schedules themselves (categories are
+  // modeled inline, like every other entity).
+  const allCategories = useMemo(
+    () => collectCategoriesFrom(schedules),
+    [schedules],
+  );
+  // Drop a selected category that no longer exists so a stale filter can't
+  // hide everything with no way to clear it.
+  const effectiveCategory =
+    category !== ALL_CATEGORIES && allCategories.includes(category)
+      ? category
+      : ALL_CATEGORIES;
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (q === "") return schedules;
-    return schedules.filter((s) => s.name.toLowerCase().includes(q));
-  }, [schedules, query]);
+    return schedules.filter(
+      (s) =>
+        (q === "" || s.name.toLowerCase().includes(q)) &&
+        (effectiveCategory === ALL_CATEGORIES ||
+          s.categoryId === effectiveCategory),
+    );
+  }, [schedules, query, effectiveCategory]);
 
   const sortOptions: ReadonlyArray<SortOption<ScheduleSortKey>> = useMemo(
     () => [
@@ -364,6 +403,20 @@ export function SchedulerTab(): ReactElement {
     [filtered, view.sortKey, view.sortDir],
   );
 
+  // Category groups (grouped mode only). Each group is internally sorted.
+  const groups = useMemo(
+    () =>
+      view.grouped
+        ? groupEntitiesByCategory(
+            filtered,
+            (items) =>
+              sortSchedules(items, { key: view.sortKey, dir: view.sortDir }),
+            t("listView.uncategorized"),
+          )
+        : [],
+    [filtered, view.grouped, view.sortKey, view.sortDir, t],
+  );
+
   const pageResult = useMemo(
     () => paginate(sorted, page, view.pageSize),
     [sorted, page, view.pageSize],
@@ -372,9 +425,13 @@ export function SchedulerTab(): ReactElement {
   const showTable = view.mode === "table";
   const compact = view.mode === "compact";
 
-  const handleSearch = (e: ChangeEvent<HTMLInputElement>): void => {
-    setQuery(e.target.value);
-    setPage(1);
+  const toggleGroupOpen = (key: string): void => {
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
   };
 
   const handleEdit = (schedule: Schedule): void => {
@@ -398,26 +455,54 @@ export function SchedulerTab(): ReactElement {
 
   return (
     <>
-      <div className="library-toolbar">
-        <input
-          className="input"
-          type="search"
-          placeholder={t("scheduler.searchPlaceholder")}
-          value={query}
-          onChange={handleSearch}
-        />
-        <ListControls
-          sortOptions={sortOptions}
-          sortKey={view.sortKey}
-          sortDir={view.sortDir}
-          onSortChange={(key, dir) => {
-            updateView({ sortKey: key, sortDir: dir });
-            setPage(1);
-          }}
-          mode={view.mode}
-          onModeChange={(mode) => updateView({ mode })}
-        />
-      </div>
+      <LibraryFilterBar
+        query={query}
+        onQueryChange={(q) => {
+          setQuery(q);
+          setPage(1);
+        }}
+        searchPlaceholder={t("scheduler.searchPlaceholder")}
+        categories={allCategories}
+        category={effectiveCategory}
+        onCategoryChange={(next) => {
+          setCategory(next);
+          setPage(1);
+        }}
+        tags={[]}
+        activeTags={[]}
+        onToggleTag={() => {}}
+        filtersActive={
+          query.trim() !== "" || effectiveCategory !== ALL_CATEGORIES
+        }
+        onClearFilters={() => {
+          setQuery("");
+          setCategory(ALL_CATEGORIES);
+          setPage(1);
+        }}
+        sortOptions={sortOptions}
+        sortKey={view.sortKey}
+        sortDir={view.sortDir}
+        onSortChange={(key, dir) => {
+          updateView({ sortKey: key, sortDir: dir });
+          setPage(1);
+        }}
+        mode={view.mode}
+        onModeChange={(mode) => {
+          // Grouping is supported in both tile layouts but not in the table
+          // view. Switching to table therefore turns grouping off (same
+          // contract as the Commands / Workflows / Mini-Apps tabs).
+          updateView(mode === "table" ? { mode, grouped: false } : { mode });
+        }}
+        grouped={view.grouped}
+        onGroupedChange={(grouped) => {
+          // Grouping renders as tiles; enabling it while in table mode falls
+          // back to the expanded tile layout.
+          const nextMode =
+            grouped && view.mode === "table" ? "tiles" : view.mode;
+          updateView({ grouped, mode: nextMode });
+          setPage(1);
+        }}
+      />
 
       {filtered.length === 0 ? (
         <div className="empty-state">
@@ -425,7 +510,7 @@ export function SchedulerTab(): ReactElement {
             ? t("scheduler.noSchedules")
             : t("scheduler.noResults")}
         </div>
-      ) : showTable ? (
+      ) : showTable && !view.grouped ? (
         <>
           <ScheduleTable
             schedules={pageResult.pageItems}
@@ -445,20 +530,47 @@ export function SchedulerTab(): ReactElement {
           />
         </>
       ) : (
-        <div className={`command-list${compact ? " command-list--compact" : ""}`}>
-          {sorted.map((schedule) => (
-            <ScheduleCard
-              key={schedule.id}
-              schedule={schedule}
-              onView={setViewSchedule}
-              onRun={handleRun}
-              onToggle={handleToggle}
-              onEdit={handleEdit}
-              onDelete={setPendingDelete}
-              compact={compact}
+        view.grouped ? (
+          groups.map((group) => (
+            <CategoryGroupSection
+              key={group.key}
+              group={group}
+              isOpen={!collapsedGroups.has(group.key)}
+              onToggleOpen={toggleGroupOpen}
+              listClassName={`command-list${compact ? " command-list--compact" : ""}`}
+              renderItem={(schedule) => (
+                <ScheduleCard
+                  key={schedule.id}
+                  schedule={schedule}
+                  onView={setViewSchedule}
+                  onRun={handleRun}
+                  onToggle={handleToggle}
+                  onEdit={handleEdit}
+                  onDelete={setPendingDelete}
+                  compact={compact}
+                  hideCategory
+                />
+              )}
             />
-          ))}
-        </div>
+          ))
+        ) : (
+          <div
+            className={`command-list${compact ? " command-list--compact" : ""}`}
+          >
+            {sorted.map((schedule) => (
+              <ScheduleCard
+                key={schedule.id}
+                schedule={schedule}
+                onView={setViewSchedule}
+                onRun={handleRun}
+                onToggle={handleToggle}
+                onEdit={handleEdit}
+                onDelete={setPendingDelete}
+                compact={compact}
+              />
+            ))}
+          </div>
+        )
       )}
 
       <ConfirmDialog

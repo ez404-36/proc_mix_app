@@ -496,6 +496,68 @@ select {
   flex-shrink: 0;
 }
 
+/* View-mode toggle in a view header (e.g. the Library "Lists / By
+   categories" switch). A segmented control like the console's
+   `.output-panel__mode-toggle`, but built on the GLOBAL button tokens so it
+   renders correctly outside the console's `--console-*` token scope. */
+.view-mode-toggle {
+  display: inline-flex;
+  /* Never shrink below the label widths: the header may get tight, but a
+     squeezed segmented control just clips its labels (bug found in review). */
+  flex: none;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.view-mode-toggle__btn {
+  display: inline-flex;
+  align-items: center;
+  /* Match the height of the neighbouring `.dropdown__trigger` (8px + 8px
+     padding + ~20px content + 2px borders = 38px): the segmented control
+     adds the container's 2px borders, so 36px per button lines the two
+     header controls up exactly. */
+  min-height: 36px;
+  /* "По категориям" must stay on one line — wrapping inside the clipped
+     segmented control looks broken. */
+  white-space: nowrap;
+  padding: 6px 12px;
+  border: none;
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.view-mode-toggle__btn + .view-mode-toggle__btn {
+  border-left: 1px solid var(--color-border);
+}
+
+.view-mode-toggle__btn.is-active {
+  background: var(--color-accent-subtle);
+  color: var(--color-accent);
+}
+
+/* Sub-section title inside a unified "By categories" group body (Library):
+   a small muted heading naming one entity-type slice (Commands / Workflows /
+   Schedules / Mini-Apps) with its item count. */
+.list-group__subsection-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 16px 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+.list-group__subsection-title:first-child {
+  margin-top: 0;
+}
+
 .btn__badge {
   display: inline-flex;
   align-items: center;

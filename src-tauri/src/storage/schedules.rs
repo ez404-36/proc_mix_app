@@ -69,6 +69,12 @@ pub struct ScheduleRecord {
     /// Number of times to re-run the target after a failed attempt (0 = none).
     #[serde(default)]
     pub max_retries: i64,
+    /// Optional category grouping id (same vocabulary as the commands'
+    /// `category_id` in `storage/commands.rs`). `None` = uncategorized.
+    /// `#[serde(default)]` keeps legacy payloads that never sent the field
+    /// parsing cleanly.
+    #[serde(default)]
+    pub category_id: Option<String>,
     pub created_at: String,
     pub updated_at: String,
     pub last_run_at: Option<String>,
@@ -100,6 +106,7 @@ pub async fn list_all(pool: &DbPool) -> Result<Vec<ScheduleRecord>, String> {
     let rows = sqlx::query(
         "SELECT id, name, enabled, target_kind, target_id, cron, variable_values, \
                 skip_if_running, capture_output, catch_up_policy, timeout_seconds, max_retries, \
+                category_id, \
                 created_at, updated_at, last_run_at, last_run_status, next_run_at, run_count \
          FROM schedules \
          ORDER BY created_at ASC",
@@ -118,6 +125,7 @@ pub async fn get(pool: &DbPool, id: &str) -> Result<Option<ScheduleRecord>, Stri
     let row = sqlx::query(
         "SELECT id, name, enabled, target_kind, target_id, cron, variable_values, \
                 skip_if_running, capture_output, catch_up_policy, timeout_seconds, max_retries, \
+                category_id, \
                 created_at, updated_at, last_run_at, last_run_status, next_run_at, run_count \
          FROM schedules \
          WHERE id = ?",
@@ -186,9 +194,10 @@ pub async fn upsert(
         "INSERT INTO schedules ( \
             id, name, enabled, target_kind, target_id, cron, variable_values, \
             skip_if_running, capture_output, catch_up_policy, timeout_seconds, max_retries, \
+            category_id, \
             created_at, updated_at, last_run_at, \
             last_run_status, next_run_at, run_count \
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
          ON CONFLICT(id) DO UPDATE SET \
             name = excluded.name, \
             enabled = excluded.enabled, \
@@ -201,6 +210,7 @@ pub async fn upsert(
             catch_up_policy = excluded.catch_up_policy, \
             timeout_seconds = excluded.timeout_seconds, \
             max_retries = excluded.max_retries, \
+            category_id = excluded.category_id, \
             updated_at = excluded.updated_at, \
             last_run_at = excluded.last_run_at, \
             last_run_status = excluded.last_run_status, \
@@ -219,6 +229,7 @@ pub async fn upsert(
     .bind(&sched.catch_up_policy)
     .bind(sched.timeout_seconds)
     .bind(sched.max_retries)
+    .bind(&sched.category_id)
     .bind(&sched.created_at)
     .bind(&sched.updated_at)
     .bind(&sched.last_run_at)
@@ -473,6 +484,9 @@ fn row_to_record(row: sqlx::sqlite::SqliteRow) -> Result<ScheduleRecord, String>
         max_retries: row
             .try_get("max_retries")
             .map_err(|e| format!("read max_retries: {e}"))?,
+        category_id: row
+            .try_get("category_id")
+            .map_err(|e| format!("read category_id: {e}"))?,
         created_at: row
             .try_get("created_at")
             .map_err(|e| format!("read created_at: {e}"))?,
@@ -512,6 +526,7 @@ mod wire_format_tests {
             catch_up_policy: "once".into(),
             timeout_seconds: Some(30),
             max_retries: 2,
+            category_id: Some("cat-1".into()),
             created_at: "2026-06-03T00:00:00Z".into(),
             updated_at: "2026-06-03T00:00:01Z".into(),
             last_run_at: Some("2026-06-03T02:00:00Z".into()),
@@ -538,6 +553,7 @@ mod wire_format_tests {
         assert!(json.get("catchUpPolicy").is_some());
         assert!(json.get("timeoutSeconds").is_some());
         assert!(json.get("maxRetries").is_some());
+        assert!(json.get("categoryId").is_some());
         assert!(json.get("createdAt").is_some());
         assert!(json.get("updatedAt").is_some());
         assert!(json.get("lastRunAt").is_some());
@@ -554,6 +570,7 @@ mod wire_format_tests {
         assert!(json.get("catch_up_policy").is_none());
         assert!(json.get("timeout_seconds").is_none());
         assert!(json.get("max_retries").is_none());
+        assert!(json.get("category_id").is_none());
         assert!(json.get("created_at").is_none());
         assert!(json.get("last_run_at").is_none());
         assert!(json.get("last_run_status").is_none());
@@ -612,6 +629,8 @@ mod wire_format_tests {
         // Omitted timeout/retries default to none / 0.
         assert_eq!(rec.timeout_seconds, None);
         assert_eq!(rec.max_retries, 0);
+        // Omitted categoryId defaults to None (uncategorized).
+        assert_eq!(rec.category_id, None);
     }
 }
 
@@ -657,6 +676,7 @@ mod sqlite_integration_tests {
             catch_up_policy: "none".into(),
             timeout_seconds: None,
             max_retries: 0,
+            category_id: None,
             created_at: format!("2026-06-03T00:00:0{}", id.len() % 10),
             updated_at: "2026-06-03T00:00:00Z".into(),
             last_run_at: None,

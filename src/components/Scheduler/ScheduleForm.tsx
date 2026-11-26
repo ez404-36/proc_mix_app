@@ -21,6 +21,8 @@ import {
   updateSchedule,
 } from "../../services/scheduleActions";
 import { useCommandStore } from "../../stores/commandStore";
+import { useMiniAppStore } from "../../stores/miniappStore";
+import { useScheduleStore } from "../../stores/scheduleStore";
 import { useWorkflowStore } from "../../stores/workflowStore";
 import type {
   Command,
@@ -31,6 +33,7 @@ import type {
 } from "../../types";
 import { isCommandVariableValues } from "../../types";
 import { getCommandName } from "../../utils/commandLabels";
+import { collectCategoriesFrom } from "../../utils/commandFilters";
 import {
   SCHEDULE_SECRET_REF,
   isScheduleSecretRef,
@@ -77,6 +80,14 @@ interface ScheduleFormProps {
   onClose: () => void;
 }
 
+/**
+ * Sentinel values for the category Dropdown — mirrors the CommandForm
+ * category editor (`CommandForm/formState`). `""` maps to "no category";
+ * `"__new__"` switches the field into the inline new-category input.
+ */
+const CATEGORY_NONE_SENTINEL = "";
+const CATEGORY_NEW_SENTINEL = "__new__";
+
 /** Default recurrence type for a brand-new schedule. */
 const DEFAULT_RECURRENCE_TYPE: RecurrenceType = "daily";
 
@@ -95,12 +106,21 @@ export function ScheduleForm({
   const { t } = useTranslation();
   const commands = useCommandStore((s) => s.commands);
   const workflows = useWorkflowStore((s) => s.workflows);
+  const miniapps = useMiniAppStore((s) => s.miniapps);
+  const schedules = useScheduleStore((s) => s.schedules);
 
   const editing = schedule !== null;
 
   const [name, setName] = useState("");
   const [targetKind, setTargetKind] = useState<ScheduleTargetKind>("command");
   const [targetId, setTargetId] = useState("");
+  // Category grouping (shared vocabulary with commands / workflows /
+  // mini-apps). Stored as the free-form category NAME, like every other
+  // entity; "" = uncategorized.
+  const [category, setCategory] = useState(CATEGORY_NONE_SENTINEL);
+  // Inline "new category" editor state (mirrors CommandForm's flow).
+  const [addingCategory, setAddingCategory] = useState(false);
+  const [newCategoryDraft, setNewCategoryDraft] = useState("");
   const [recurrence, setRecurrence] = useState<Recurrence>(() =>
     defaultRecurrence(DEFAULT_RECURRENCE_TYPE),
   );
@@ -144,6 +164,7 @@ export function ScheduleForm({
       setName(schedule.name);
       setTargetKind(schedule.targetKind);
       setTargetId(schedule.targetId);
+      setCategory(schedule.categoryId ?? CATEGORY_NONE_SENTINEL);
       // Recognise the stored cron as a structured recurrence, else fall back
       // to the custom expression mode carrying the raw string.
       setRecurrence(parseCron(schedule.cron));
@@ -192,6 +213,9 @@ export function ScheduleForm({
       setName("");
       setTargetKind("command");
       setTargetId("");
+      setCategory(CATEGORY_NONE_SENTINEL);
+      setAddingCategory(false);
+      setNewCategoryDraft("");
       setRecurrence(defaultRecurrence(DEFAULT_RECURRENCE_TYPE));
       setSkipIfRunning(false);
       setCaptureOutput(true);
@@ -262,6 +286,69 @@ export function ScheduleForm({
     targetKind === "command"
       ? commands.map((c) => ({ value: c.id, label: getCommandName(c, t) }))
       : workflows.map((w) => ({ value: w.id, label: w.name }));
+
+  // Shared category suggestion pool — a category used by ANY entity type
+  // (commands, workflows, mini-apps, other schedules) is offered here, and a
+  // category picked here is offered in every other editor. The current
+  // selection is always included so an edited schedule keeps its label even
+  // if no other entity uses that category anymore.
+  const categoryOptions = useMemo<ReadonlyArray<DropdownOption>>(() => {
+    const seen = new Set<string>();
+    const names: string[] = [];
+    const consider = (raw: string): void => {
+      const trimmed = raw.trim();
+      if (trimmed === "") return;
+      const key = trimmed.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      names.push(trimmed);
+    };
+    for (const c of collectCategoriesFrom(
+      commands,
+      workflows,
+      miniapps,
+      schedules,
+    )) {
+      consider(c);
+    }
+    consider(category);
+    names.sort((a, b) => a.localeCompare(b));
+    return [
+      {
+        value: CATEGORY_NONE_SENTINEL,
+        label: t("commandForm.placeholders.categorySelect"),
+      },
+      ...names.map((n) => ({ value: n, label: n })),
+      {
+        value: CATEGORY_NEW_SENTINEL,
+        label: t("commandForm.placeholders.categoryNew"),
+      },
+    ];
+  }, [commands, workflows, miniapps, schedules, category, t]);
+
+  const handleCategorySelect = (next: string): void => {
+    if (next === CATEGORY_NEW_SENTINEL) {
+      // Switch to the inline new-category input (like CommandForm).
+      setNewCategoryDraft("");
+      setAddingCategory(true);
+      return;
+    }
+    // `CATEGORY_NONE_SENTINEL` ("") maps to "no category".
+    setCategory(next);
+  };
+
+  const handleCategoryAddConfirm = (): void => {
+    const trimmed = newCategoryDraft.trim();
+    // Blank confirm → treat as "no category" rather than inventing one.
+    setCategory(trimmed);
+    setAddingCategory(false);
+    setNewCategoryDraft("");
+  };
+
+  const handleCategoryAddCancel = (): void => {
+    setAddingCategory(false);
+    setNewCategoryDraft("");
+  };
 
   const requiredVars =
     selectedCommand !== undefined
@@ -702,6 +789,9 @@ export function ScheduleForm({
       timeoutSeconds:
         useTimeout && targetKind === "command" ? timeoutSeconds : undefined,
       maxRetries: retryOnError ? maxRetries : 0,
+      // Blank means "no category" — omit the key entirely, matching the
+      // CommandForm contract (a category is never persisted as "").
+      ...(category.trim() === "" ? {} : { categoryId: category.trim() }),
       enabled,
     };
 
@@ -770,6 +860,59 @@ export function ScheduleForm({
               onChange={(e) => setName(e.target.value)}
             />
           </label>
+
+          <div className="form-field">
+            <span className="form-field__label">
+              {t("scheduler.form.category")}
+            </span>
+            {addingCategory ? (
+              // Inline "new category" editor — same interaction and classes
+              // as the CommandForm category field (Enter confirms, Escape
+              // cancels).
+              <div className="command-form__category-add">
+                <input
+                  type="text"
+                  className="input command-form__category-add-input"
+                  value={newCategoryDraft}
+                  autoFocus
+                  onChange={(e) => setNewCategoryDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      handleCategoryAddConfirm();
+                    } else if (e.key === "Escape") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      handleCategoryAddCancel();
+                    }
+                  }}
+                  placeholder={t("commandForm.category.addNewPlaceholder")}
+                  aria-label={t("commandForm.category.addNewTitle")}
+                />
+                <button
+                  type="button"
+                  className="btn btn--primary"
+                  onClick={handleCategoryAddConfirm}
+                >
+                  {t("commandForm.category.addNewConfirm")}
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={handleCategoryAddCancel}
+                >
+                  {t("commandForm.category.addNewCancel")}
+                </button>
+              </div>
+            ) : (
+              <Dropdown
+                value={category}
+                options={categoryOptions}
+                onChange={handleCategorySelect}
+                ariaLabel={t("scheduler.form.category")}
+              />
+            )}
+          </div>
 
           <div className="form-field">
             <RequiredLabel>{t("scheduler.form.target")}</RequiredLabel>
