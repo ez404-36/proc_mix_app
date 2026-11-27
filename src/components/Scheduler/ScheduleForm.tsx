@@ -34,6 +34,11 @@ import type {
 import { isCommandVariableValues } from "../../types";
 import { getCommandName } from "../../utils/commandLabels";
 import { collectCategoriesFrom } from "../../utils/commandFilters";
+import { buildFormCategoryOptions } from "../../utils/categoryOptions";
+import {
+  CATEGORY_NEW_SENTINEL,
+  CATEGORY_NONE_SENTINEL,
+} from "../../utils/categoryOptions";
 import {
   SCHEDULE_SECRET_REF,
   isScheduleSecretRef,
@@ -79,14 +84,6 @@ interface ScheduleFormProps {
   /** Leave the editor (back to the Scheduler list) — called on Save / Cancel. */
   onClose: () => void;
 }
-
-/**
- * Sentinel values for the category Dropdown — mirrors the CommandForm
- * category editor (`CommandForm/formState`). `""` maps to "no category";
- * `"__new__"` switches the field into the inline new-category input.
- */
-const CATEGORY_NONE_SENTINEL = "";
-const CATEGORY_NEW_SENTINEL = "__new__";
 
 /** Default recurrence type for a brand-new schedule. */
 const DEFAULT_RECURRENCE_TYPE: RecurrenceType = "daily";
@@ -292,39 +289,18 @@ export function ScheduleForm({
   // category picked here is offered in every other editor. The current
   // selection is always included so an edited schedule keeps its label even
   // if no other entity uses that category anymore.
-  const categoryOptions = useMemo<ReadonlyArray<DropdownOption>>(() => {
-    const seen = new Set<string>();
-    const names: string[] = [];
-    const consider = (raw: string): void => {
-      const trimmed = raw.trim();
-      if (trimmed === "") return;
-      const key = trimmed.toLowerCase();
-      if (seen.has(key)) return;
-      seen.add(key);
-      names.push(trimmed);
-    };
-    for (const c of collectCategoriesFrom(
-      commands,
-      workflows,
-      miniapps,
-      schedules,
-    )) {
-      consider(c);
-    }
-    consider(category);
-    names.sort((a, b) => a.localeCompare(b));
-    return [
-      {
-        value: CATEGORY_NONE_SENTINEL,
-        label: t("commandForm.placeholders.categorySelect"),
-      },
-      ...names.map((n) => ({ value: n, label: n })),
-      {
-        value: CATEGORY_NEW_SENTINEL,
-        label: t("commandForm.placeholders.categoryNew"),
-      },
-    ];
-  }, [commands, workflows, miniapps, schedules, category, t]);
+  const categoryOptions = useMemo<ReadonlyArray<DropdownOption>>(
+    () =>
+      buildFormCategoryOptions({
+        suggestionSources: [
+          collectCategoriesFrom(commands, workflows, miniapps, schedules),
+        ],
+        current: category,
+        noneLabel: t("commandForm.placeholders.categorySelect"),
+        newLabel: t("commandForm.placeholders.categoryNew"),
+      }),
+    [commands, workflows, miniapps, schedules, category, t],
+  );
 
   const handleCategorySelect = (next: string): void => {
     if (next === CATEGORY_NEW_SENTINEL) {

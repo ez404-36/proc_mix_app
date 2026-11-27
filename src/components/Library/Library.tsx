@@ -2,19 +2,10 @@ import { useEffect, useMemo, useState } from "react";
 import type { ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { Message } from "@arco-design/web-react";
-import {
-  deleteCommand as deleteCommandWithHistory,
-  duplicateCommand,
-} from "../../services/commandActions";
-import { deleteWorkflow as deleteWorkflowWithHistory } from "../../services/workflowActions";
-import {
-  createMiniApp,
-  deleteMiniApp as deleteMiniAppWithHistory,
-} from "../../services/miniappActions";
-import {
-  listOpenMiniAppWindows,
-  openMiniAppWindow,
-} from "../../services/miniappWindow";
+import { triggerCommandRun } from "../../services/commandRunner";
+import { triggerWorkflowRun } from "../../services/workflowRunner";
+import { createMiniApp } from "../../services/miniappActions";
+import { listOpenMiniAppWindows } from "../../services/miniappWindow";
 import { useCommandStore } from "../../stores/commandStore";
 import { useMiniAppStore } from "../../stores/miniappStore";
 import type { NewMiniAppInput } from "../../stores/miniappStore";
@@ -50,27 +41,17 @@ import { matchesWorkflowQuery } from "../../utils/workflowFilters";
 import { matchesMiniAppQuery } from "../../utils/miniappFilters";
 import { sortCommands, sortMiniApps, sortWorkflows } from "../../utils/sortLists";
 import { paginate } from "../../utils/paginate";
-import { triggerCommandRun } from "../../services/commandRunner";
-import { triggerWorkflowRun } from "../../services/workflowRunner";
-import { BlockedDeleteDialog } from "../BlockedDeleteDialog/BlockedDeleteDialog";
-import { CommandView } from "../CommandView";
-import { WorkflowView } from "../WorkflowView";
-import { ConfirmDialog } from "../ConfirmDialog";
 import { MiniAppTemplateDialog } from "../MiniAppTemplateDialog";
-import {
-  checkCommandBlockers,
-  checkWorkflowBlockers,
-} from "../../utils/usageCheck";
-import type { DeleteBlocker } from "../../utils/usageCheck";
 import { useLibraryFilters } from "../../hooks/useLibraryFilters";
+import { useCollapsedGroups } from "../../hooks/useCollapsedGroups";
+import { useLibraryEntityActions } from "../../hooks/useLibraryEntityActions";
+import { LibraryEntityDialogs } from "./LibraryEntityDialogs";
 import { ALL_CATEGORIES, LibraryFilterBar } from "./LibraryFilterBar";
 import { CategoryGroupSection } from "./CategoryGroupSection";
 import { CommandCard, MiniAppCard, WorkflowCard } from "./LibraryCards";
 import { LibraryByCategory } from "./LibraryByCategory";
-import {
-  UNCATEGORIZED_FILTER,
-  libraryCategoryFilterOptions,
-} from "./libraryCategoryFilter";
+import { libraryCategoryFilterOptions } from "./libraryCategoryFilter";
+import { UNCATEGORIZED_FILTER } from "../../utils/categoryOptions";
 import { Dropdown } from "../Dropdown";
 import type { SortOption } from "../ListControls/ListControls";
 import { Pagination } from "../Pagination/Pagination";
@@ -174,38 +155,18 @@ function CommandsTab(): ReactElement {
   // once at the top so the list, search, tag/category options, and delete
   // blocker checks all operate on the global subset.
   const commands = useMemo(() => globalCommands(allCommands), [allCommands]);
-  const favorites = useCommandStore((s) => s.favorites);
-  const toggleFavorite = useCommandStore((s) => s.toggleFavorite);
-  // History-aware delete: routes through the `commandActions` wrapper
-  // so a `commandDeleted` event is logged for the History view's
-  // restore flow. Never call `useCommandStore.getState().deleteCommand`
-  // directly from UI code — see services/commandActions.ts.
-  const deleteCommand = deleteCommandWithHistory;
-  const setView = useUIStore((s) => s.setView);
-  const setCommandEditorTarget = useUIStore((s) => s.setCommandEditorTarget);
-  const setCommandEditorDirty = useUIStore((s) => s.setCommandEditorDirty);
   const view = useUIStore((s) => s.commandsView);
   const updateView = useUIStore((s) => s.updateCommandsView);
-  const workflows = useWorkflowStore((s) => s.workflows);
-  const schedules = useScheduleStore((s) => s.schedules);
+  // Card wiring + staged-delete/view-dialog state — shared with the unified
+  // "By categories" view via the hook.
+  const actions = useLibraryEntityActions();
   const { query, setQuery, activeTags, setActiveTags, category, setCategory } =
     useLibraryFilters("commands");
   // Transient table page (1-based); reset to 1 whenever the result set or
   // ordering changes. Not persisted — only the view preference and the
   // query/tags/category filters (via `useLibraryFilters`) are.
   const [page, setPage] = useState<number>(1);
-  // Which category sections are collapsed in grouped mode (by category key,
-  // "" = uncategorized). Default-open: a key is collapsed only when present.
-  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(
-    () => new Set(),
-  );
-  // The command staged for deletion (awaiting confirmation), or null.
-  const [pendingDelete, setPendingDelete] = useState<Command | null>(null);
-  // Blockers preventing the staged delete (non-empty = show blocked dialog).
-  const [deleteBlockers, setDeleteBlockers] = useState<DeleteBlocker[]>([]);
-  // The command shown in the read-only view modal (double-click), or null.
-  const [viewCommand, setViewCommand] = useState<Command | null>(null);
-
+  const { collapsedGroups, toggleGroupOpen } = useCollapsedGroups();
   // Option sets derived from the current commands — categories are modeled
   // inline (no separate entity), so the universe of tags/categories is
   // simply what the commands already use.
@@ -284,15 +245,6 @@ function CommandsTab(): ReactElement {
     [sorted, page, view.pageSize],
   );
 
-  const toggleGroupOpen = (key: string): void => {
-    setCollapsedGroups((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  };
-
   const filtersActive =
     query.trim() !== "" ||
     effectiveTags.length > 0 ||
@@ -308,51 +260,6 @@ function CommandsTab(): ReactElement {
     setQuery("");
     setActiveTags([]);
     setCategory(ALL_CATEGORIES);
-  };
-
-  // Open the full-screen command editor view. We reset the editor's dirty
-  // flag up front so a stale "dirty" from a previous session can't block
-  // the very first navigation, then set the target and switch views.
-  const handleEdit = (cmd: Command): void => {
-    setCommandEditorDirty(false);
-    setCommandEditorTarget({ mode: "edit", commandId: cmd.id });
-    setView("command-editor");
-  };
-
-  const handleView = (cmd: Command): void => {
-    setViewCommand(cmd);
-  };
-
-  // Duplicate a command (context-menu "Create copy"): persist a copy with a
-  // localized name prefix, then open the new copy's editor so the user lands
-  // straight in it — mirrors `handleEdit`'s navigation.
-  const handleDuplicate = (cmd: Command): void => {
-    const copy = duplicateCommand(cmd, t("contextMenu.duplicatePrefix"));
-    setCommandEditorDirty(false);
-    setCommandEditorTarget({ mode: "edit", commandId: copy.id });
-    setView("command-editor");
-  };
-
-  // Stage a delete: check for dependent workflows/schedules first. If any
-  // exist, show the BlockedDeleteDialog instead of the confirm dialog.
-  const requestDelete = (id: string): void => {
-    const target = commands.find((c) => c.id === id);
-    if (target === undefined) return;
-    const blockers = checkCommandBlockers(id, workflows, schedules);
-    if (blockers.length > 0) {
-      setDeleteBlockers(blockers);
-      setPendingDelete(target);
-    } else {
-      setDeleteBlockers([]);
-      setPendingDelete(target);
-    }
-  };
-
-  const confirmDelete = (): void => {
-    if (pendingDelete === null) return;
-    deleteCommand(pendingDelete.id);
-    setPendingDelete(null);
-    setDeleteBlockers([]);
   };
 
   const showTable = view.mode === "table" && !view.grouped;
@@ -422,12 +329,12 @@ function CommandsTab(): ReactElement {
               <CommandCard
                 key={cmd.id}
                 cmd={cmd}
-                isFavorite={favorites.includes(cmd.id)}
-                onToggleFavorite={toggleFavorite}
-                onDelete={requestDelete}
-                onEdit={handleEdit}
-                onView={handleView}
-                onDuplicate={handleDuplicate}
+                isFavorite={actions.commands.favorites.includes(cmd.id)}
+                onToggleFavorite={actions.commands.toggleFavorite}
+                onDelete={actions.commands.requestDelete}
+                onEdit={actions.commands.edit}
+                onView={actions.commands.setView}
+                onDuplicate={actions.commands.duplicateAndEdit}
                 compact={compact}
                 hideCategory
               />
@@ -438,9 +345,9 @@ function CommandsTab(): ReactElement {
         <>
           <CommandTable
             commands={pageResult.pageItems}
-            favorites={favorites}
+            favorites={actions.commands.favorites}
             onRun={(cmd) => void triggerCommandRun(cmd)}
-            onView={handleView}
+            onView={actions.commands.setView}
           />
           <Pagination
             page={pageResult.page}
@@ -459,57 +366,19 @@ function CommandsTab(): ReactElement {
             <CommandCard
               key={cmd.id}
               cmd={cmd}
-              isFavorite={favorites.includes(cmd.id)}
-              onToggleFavorite={toggleFavorite}
-              onDelete={requestDelete}
-              onEdit={handleEdit}
-              onView={handleView}
-              onDuplicate={handleDuplicate}
+              isFavorite={actions.commands.favorites.includes(cmd.id)}
+              onToggleFavorite={actions.commands.toggleFavorite}
+              onDelete={actions.commands.requestDelete}
+              onEdit={actions.commands.edit}
+              onView={actions.commands.setView}
+              onDuplicate={actions.commands.duplicateAndEdit}
               compact={compact}
             />
           ))}
         </div>
       )}
 
-      {pendingDelete !== null && deleteBlockers.length > 0 ? (
-        <BlockedDeleteDialog
-          objectName={getCommandName(pendingDelete, t)}
-          blockers={deleteBlockers}
-          onClose={() => {
-            setPendingDelete(null);
-            setDeleteBlockers([]);
-          }}
-        />
-      ) : (
-        <ConfirmDialog
-          open={pendingDelete !== null}
-          title={t("library.deleteConfirmTitle")}
-          message={t("library.deleteConfirm", {
-            name: pendingDelete !== null ? getCommandName(pendingDelete, t) : "",
-          })}
-          confirmLabel={t("common.delete")}
-          danger
-          onConfirm={confirmDelete}
-          onCancel={() => setPendingDelete(null)}
-        />
-      )}
-
-      <CommandView
-        command={viewCommand}
-        onClose={() => setViewCommand(null)}
-        onEdit={(cmd) => {
-          setViewCommand(null);
-          handleEdit(cmd);
-        }}
-        onRun={(cmd) => {
-          setViewCommand(null);
-          void triggerCommandRun(cmd);
-        }}
-        onDelete={(cmd) => {
-          setViewCommand(null);
-          requestDelete(cmd.id);
-        }}
-      />
+      <LibraryEntityDialogs actions={actions} />
     </>
   );
 }
@@ -599,33 +468,14 @@ function WorkflowTable({
 function WorkflowsTab(): ReactElement {
   const { t } = useTranslation();
   const workflows = useWorkflowStore((s) => s.workflows);
-  const toggleFavorite = useWorkflowStore((s) => s.toggleFavorite);
-  const setView = useUIStore((s) => s.setView);
   const workflowView = useUIStore((s) => s.workflowsView);
   const updateWorkflowView = useUIStore((s) => s.updateWorkflowsView);
-  const setEditorWorkflowId = useUIStore((s) => s.setEditorWorkflowId);
-  // History-aware delete: routes through `workflowActions` so a
-  // `workflowDeleted` event is logged for the History view's restore
-  // flow — same contract as commands.
-  const deleteWorkflow = deleteWorkflowWithHistory;
-  const schedules = useScheduleStore((s) => s.schedules);
+  const actions = useLibraryEntityActions();
   const { query, setQuery, activeTags, setActiveTags, category, setCategory } =
     useLibraryFilters("workflows");
   // Transient table page (1-based); reset on filter/sort/page-size changes.
   const [page, setPage] = useState<number>(1);
-  // Which category sections are collapsed in grouped mode (by category key,
-  // "" = uncategorized). Default-open: a key is collapsed only when present.
-  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(
-    () => new Set(),
-  );
-  // The workflow currently shown in the read-only view modal (double-click),
-  // or null when closed. Editing starts from that modal's Edit button.
-  const [viewWorkflow, setViewWorkflow] = useState<Workflow | null>(null);
-  // The workflow staged for deletion (awaiting confirmation), or null.
-  const [pendingDelete, setPendingDelete] = useState<Workflow | null>(null);
-  // Blockers preventing the staged delete (non-empty = show blocked dialog).
-  const [deleteBlockers, setDeleteBlockers] = useState<DeleteBlocker[]>([]);
-
+  const { collapsedGroups, toggleGroupOpen } = useCollapsedGroups();
   // Option sets derived from the current workflows — categories/tags are
   // modeled inline (no separate entity), mirroring the Commands tab.
   const allTags = useMemo(() => collectTagsFrom(workflows), [workflows]);
@@ -703,15 +553,6 @@ function WorkflowsTab(): ReactElement {
     [sorted, page, workflowView.pageSize],
   );
 
-  const toggleGroupOpen = (key: string): void => {
-    setCollapsedGroups((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  };
-
   const filtersActive =
     query.trim() !== "" ||
     effectiveTags.length > 0 ||
@@ -731,36 +572,6 @@ function WorkflowsTab(): ReactElement {
 
   const showTable = workflowView.mode === "table" && !workflowView.grouped;
   const compact = workflowView.mode === "compact";
-
-  const openEditor = (workflowId: string | null): void => {
-    setEditorWorkflowId(workflowId);
-    setView("editor");
-  };
-
-  const handleEdit = (workflow: Workflow): void => {
-    openEditor(workflow.id);
-  };
-
-  const handleView = (workflow: Workflow): void => {
-    setViewWorkflow(workflow);
-  };
-
-  // Stage a delete: check for dependent schedules first. If any exist, show
-  // the BlockedDeleteDialog instead of the confirm dialog.
-  const requestDelete = (id: string): void => {
-    const target = workflows.find((w) => w.id === id);
-    if (target === undefined) return;
-    const blockers = checkWorkflowBlockers(id, schedules);
-    setDeleteBlockers(blockers);
-    setPendingDelete(target);
-  };
-
-  const confirmDelete = (): void => {
-    if (pendingDelete === null) return;
-    deleteWorkflow(pendingDelete.id);
-    setPendingDelete(null);
-    setDeleteBlockers([]);
-  };
 
   return (
     <>
@@ -822,10 +633,10 @@ function WorkflowsTab(): ReactElement {
               <WorkflowCard
                 key={workflow.id}
                 workflow={workflow}
-                onToggleFavorite={toggleFavorite}
-                onDelete={requestDelete}
-                onEdit={handleEdit}
-                onView={handleView}
+                onToggleFavorite={actions.workflows.toggleFavorite}
+                onDelete={actions.workflows.requestDelete}
+                onEdit={actions.workflows.edit}
+                onView={actions.workflows.setView}
                 compact={compact}
                 hideCategory
               />
@@ -837,7 +648,7 @@ function WorkflowsTab(): ReactElement {
           <WorkflowTable
             workflows={pageResult.pageItems}
             onRun={(wf) => void triggerWorkflowRun(wf)}
-            onView={handleView}
+            onView={actions.workflows.setView}
           />
           <Pagination
             page={pageResult.page}
@@ -856,55 +667,17 @@ function WorkflowsTab(): ReactElement {
             <WorkflowCard
               key={workflow.id}
               workflow={workflow}
-              onToggleFavorite={toggleFavorite}
-              onDelete={requestDelete}
-              onEdit={handleEdit}
-              onView={handleView}
+              onToggleFavorite={actions.workflows.toggleFavorite}
+              onDelete={actions.workflows.requestDelete}
+              onEdit={actions.workflows.edit}
+              onView={actions.workflows.setView}
               compact={compact}
             />
           ))}
         </div>
       )}
 
-      {pendingDelete !== null && deleteBlockers.length > 0 ? (
-        <BlockedDeleteDialog
-          objectName={pendingDelete.name}
-          blockers={deleteBlockers}
-          onClose={() => {
-            setPendingDelete(null);
-            setDeleteBlockers([]);
-          }}
-        />
-      ) : (
-        <ConfirmDialog
-          open={pendingDelete !== null}
-          title={t("workflow.deleteConfirmTitle")}
-          message={t("workflow.deleteConfirm", {
-            name: pendingDelete?.name ?? "",
-          })}
-          confirmLabel={t("common.delete")}
-          danger
-          onConfirm={confirmDelete}
-          onCancel={() => setPendingDelete(null)}
-        />
-      )}
-
-      <WorkflowView
-        workflow={viewWorkflow}
-        onClose={() => setViewWorkflow(null)}
-        onEdit={(wf) => {
-          setViewWorkflow(null);
-          handleEdit(wf);
-        }}
-        onRun={(wf) => {
-          setViewWorkflow(null);
-          void triggerWorkflowRun(wf);
-        }}
-        onDelete={(wf) => {
-          setViewWorkflow(null);
-          requestDelete(wf.id);
-        }}
-      />
+      <LibraryEntityDialogs actions={actions} />
     </>
   );
 }
@@ -1002,29 +775,17 @@ function MiniAppsTab(): ReactElement {
   const { t } = useTranslation();
   const miniapps = useMiniAppStore((s) => s.miniapps);
   const hydrated = useMiniAppStore((s) => s.hydrated);
-  const toggleFavorite = useMiniAppStore((s) => s.toggleFavorite);
-  // History-aware delete: routes through the `miniappActions` wrapper so a
-  // `miniAppDeleted` event is logged for the History view's restore flow.
-  // Never call `useMiniAppStore.getState().deleteMiniApp` directly from UI
-  // code — see services/miniappActions.ts.
-  const deleteMiniApp = deleteMiniAppWithHistory;
   const setView = useUIStore((s) => s.setView);
   const setMiniappEditorId = useUIStore((s) => s.setMiniappEditorId);
   const miniappsView = useUIStore((s) => s.miniappsView);
   const updateMiniappsView = useUIStore((s) => s.updateMiniappsView);
+  const actions = useLibraryEntityActions();
 
   const { query, setQuery, activeTags, setActiveTags, category, setCategory } =
     useLibraryFilters("miniapps");
   // Transient table page (1-based); reset on filter/sort/mode changes.
   const [page, setPage] = useState<number>(1);
-  // Which category sections are collapsed in grouped mode (by category key,
-  // "" = uncategorized). Default-open: a key is collapsed only when present.
-  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(
-    () => new Set(),
-  );
-  // The mini-app staged for deletion (awaiting confirmation), or null.
-  const [pendingDelete, setPendingDelete] = useState<MiniApp | null>(null);
-
+  const { collapsedGroups, toggleGroupOpen } = useCollapsedGroups();
   // Hydrate the store from SQLite the first time the tab mounts. Mirrors the
   // command/workflow stores' bootstrap-hydrate contract, but the mini-app
   // store has no seed step and is hydrated on demand instead — `hydrateFromDb`
@@ -1136,15 +897,6 @@ function MiniAppsTab(): ReactElement {
     [sorted, page, miniappsView.pageSize],
   );
 
-  const toggleGroupOpen = (key: string): void => {
-    setCollapsedGroups((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  };
-
   const filtersActive =
     query.trim() !== "" ||
     effectiveTags.length > 0 ||
@@ -1168,43 +920,6 @@ function MiniAppsTab(): ReactElement {
   const handleCreate = (): void => {
     setMiniappEditorId(null);
     setView("miniapp-editor");
-  };
-
-  const handleEdit = (miniapp: MiniApp): void => {
-    setMiniappEditorId(miniapp.id);
-    setView("miniapp-editor");
-  };
-
-  const handleRun = (miniapp: MiniApp): void => {
-    // Mini-apps run in their OWN standalone OS window (one per id, any number
-    // open at once) rather than as an in-app view — see
-    // `services/miniappWindow.ts` / `platform::miniapp_window` (Rust). A
-    // window-open failure is surfaced as a toast rather than silently
-    // swallowed; the Library itself never navigates anywhere.
-    //
-    // Skip the IPC call entirely for an already-running mini-app — the
-    // Rust side would just focus the existing window (never a duplicate:
-    // `miniapp_window::open` checks `get_webview_window` first), but every
-    // Run entry point (tile button, context menu, table row) funnels through
-    // here, so this single check keeps them all from even attempting a
-    // pointless second `open_miniapp_window` round-trip.
-    if (useMiniAppWindowStore.getState().runningIds.has(miniapp.id)) return;
-    openMiniAppWindow(miniapp.id).catch((err: unknown) => {
-      const message = err instanceof Error ? err.message : String(err);
-      Message.error(
-        t("miniapps.windowOpenFailed", { defaultValue: message, message }),
-      );
-    });
-  };
-
-  const requestDelete = (miniapp: MiniApp): void => {
-    setPendingDelete(miniapp);
-  };
-
-  const confirmDelete = (): void => {
-    if (pendingDelete === null) return;
-    deleteMiniApp(pendingDelete.id);
-    setPendingDelete(null);
   };
 
   return (
@@ -1276,10 +991,10 @@ function MiniAppsTab(): ReactElement {
               <MiniAppCard
                 key={miniapp.id}
                 miniapp={miniapp}
-                onToggleFavorite={toggleFavorite}
-                onDelete={requestDelete}
-                onEdit={handleEdit}
-                onRun={handleRun}
+                onToggleFavorite={actions.miniapps.toggleFavorite}
+                onDelete={actions.miniapps.requestDelete}
+                onEdit={actions.miniapps.edit}
+                onRun={actions.miniapps.run}
                 compact={compact}
                 hideCategory
               />
@@ -1290,8 +1005,8 @@ function MiniAppsTab(): ReactElement {
         <>
           <MiniAppTable
             miniapps={pageResult.pageItems}
-            onRun={handleRun}
-            onEdit={handleEdit}
+            onRun={actions.miniapps.run}
+            onEdit={actions.miniapps.edit}
           />
           <Pagination
             page={pageResult.page}
@@ -1310,27 +1025,17 @@ function MiniAppsTab(): ReactElement {
             <MiniAppCard
               key={miniapp.id}
               miniapp={miniapp}
-              onToggleFavorite={toggleFavorite}
-              onDelete={requestDelete}
-              onEdit={handleEdit}
-              onRun={handleRun}
+              onToggleFavorite={actions.miniapps.toggleFavorite}
+              onDelete={actions.miniapps.requestDelete}
+              onEdit={actions.miniapps.edit}
+              onRun={actions.miniapps.run}
               compact={compact}
             />
           ))}
         </div>
       )}
 
-      <ConfirmDialog
-        open={pendingDelete !== null}
-        title={t("miniapps.deleteConfirmTitle")}
-        message={t("miniapps.deleteConfirm", {
-          name: pendingDelete !== null ? getMiniAppName(pendingDelete, t) : "",
-        })}
-        confirmLabel={t("common.delete")}
-        danger
-        onConfirm={confirmDelete}
-        onCancel={() => setPendingDelete(null)}
-      />
+      <LibraryEntityDialogs actions={actions} />
     </>
   );
 }

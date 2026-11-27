@@ -50,14 +50,16 @@ import type {
 import {
   buildInitialState,
   buildShellOptions,
-  CATEGORY_NEW_SENTINEL,
-  CATEGORY_NONE_SENTINEL,
   computeVariableErrors,
   envRowsToRecord,
   fingerprintForm,
   isShell,
   rowsToVariableSpecs,
 } from "./formState";
+import {
+  CATEGORY_NEW_SENTINEL,
+  CATEGORY_NONE_SENTINEL,
+} from "../../utils/categoryOptions";
 import type {
   FormErrors,
   FormState,

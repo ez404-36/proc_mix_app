@@ -129,19 +129,6 @@ export function buildShellOptions(
 /** Regex enforced on every variable row's `name` field. */
 export const VARIABLE_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-/**
- * Sentinel option values for the Category dropdown. Categories are
- * modeled inline as free-text on `Command.categoryId`, so there is no
- * "id" namespace to collide with — but we still reserve two sentinels:
- *   - `""`        → "No category" (maps to `categoryId: undefined` on save).
- *   - `__new__`   → opens the inline "add a new category" input.
- * A real category name can never equal `__new__` in practice; the
- * confirm handler trims and stores the literal name the user typed, and
- * the dropdown's own options are the existing names plus these two.
- */
-export const CATEGORY_NONE_SENTINEL = "";
-export const CATEGORY_NEW_SENTINEL = "__new__";
-
 export type VariableRowErrorKind = "invalidName" | "duplicateName";
 
 /**

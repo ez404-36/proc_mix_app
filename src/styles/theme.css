@@ -544,7 +544,10 @@ select {
    Schedules / Mini-Apps) with its item count. */
 .list-group__subsection-title {
   display: flex;
-  align-items: center;
+  /* Baseline (not center) alignment: the uppercase label and the count's
+     digits have different line-box metrics, and flex-centering makes the
+     count float visibly higher than the label (bug found in review). */
+  align-items: baseline;
   gap: 8px;
   margin: 16px 0 8px;
   font-size: 12px;

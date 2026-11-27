@@ -11,19 +11,16 @@ import type {
 } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import {
-  deleteSchedule,
-  runScheduleNow,
-  setScheduleEnabled,
-} from "../../services/scheduleActions";
 import { useScheduleStore } from "../../stores/scheduleStore";
 import { useUIStore } from "../../stores/uiStore";
 import type { Schedule, ScheduleSortKey } from "../../types";
 import { collectCategoriesFrom } from "../../utils/commandFilters";
+import { useCollapsedGroups } from "../../hooks/useCollapsedGroups";
+import { useLibraryEntityActions } from "../../hooks/useLibraryEntityActions";
+import { LibraryEntityDialogs } from "../Library/LibraryEntityDialogs";
 import { groupEntitiesByCategory } from "../../utils/groupByCategory";
 import { sortSchedules } from "../../utils/sortLists";
 import { paginate } from "../../utils/paginate";
-import { ConfirmDialog } from "../ConfirmDialog";
 import { useContextMenu } from "../ContextMenu";
 import type { ContextMenuEntry } from "../ContextMenu";
 import { CategoryGroupSection } from "../Library/CategoryGroupSection";
@@ -32,7 +29,6 @@ import type { SortOption } from "../ListControls/ListControls";
 import { Pagination } from "../Pagination/Pagination";
 import { RunIcon, ViewIcon } from "../icons";
 import { ToggleSwitch } from "../ToggleSwitch";
-import { ScheduleView } from "./ScheduleView";
 
 /** Grid template (column widths) for the schedule table rows. */
 const SCHEDULE_TABLE_COLUMNS = "auto minmax(0, 2fr) 1fr 1fr auto";
@@ -343,8 +339,6 @@ export function ScheduleCard({
 export function SchedulerTab(): ReactElement {
   const { t } = useTranslation();
   const schedules = useScheduleStore((s) => s.schedules);
-  const setScheduleEditorTarget = useUIStore((s) => s.setScheduleEditorTarget);
-  const setView = useUIStore((s) => s.setView);
   const view = useUIStore((s) => s.schedulesView);
   const updateView = useUIStore((s) => s.updateSchedulesView);
 
@@ -354,14 +348,10 @@ export function SchedulerTab(): ReactElement {
   const [category, setCategory] = useState(ALL_CATEGORIES);
   // Transient table page (1-based); reset on filter/sort/page-size changes.
   const [page, setPage] = useState<number>(1);
-  // Which category sections are collapsed in grouped mode (by category key,
-  // "" = uncategorized). Default-open: a key is collapsed only when present.
-  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(
-    () => new Set(),
-  );
-  const [viewSchedule, setViewSchedule] = useState<Schedule | null>(null);
-  // The schedule staged for deletion (awaiting confirmation), or null.
-  const [pendingDelete, setPendingDelete] = useState<Schedule | null>(null);
+  const { collapsedGroups, toggleGroupOpen } = useCollapsedGroups();
+  // Card wiring + staged-delete/view-dialog state — shared with the other
+  // Library consumers via the hook.
+  const actions = useLibraryEntityActions();
 
   // Category universe derived from the schedules themselves (categories are
   // modeled inline, like every other entity).
@@ -425,34 +415,6 @@ export function SchedulerTab(): ReactElement {
   const showTable = view.mode === "table";
   const compact = view.mode === "compact";
 
-  const toggleGroupOpen = (key: string): void => {
-    setCollapsedGroups((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  };
-
-  const handleEdit = (schedule: Schedule): void => {
-    setScheduleEditorTarget({ mode: "edit", scheduleId: schedule.id });
-    setView("scheduler-editor");
-  };
-
-  const handleToggle = (schedule: Schedule): void => {
-    void setScheduleEnabled(schedule.id, !schedule.enabled);
-  };
-
-  const handleRun = (schedule: Schedule): void => {
-    void runScheduleNow(schedule.id);
-  };
-
-  const confirmDelete = (): void => {
-    if (pendingDelete === null) return;
-    void deleteSchedule(pendingDelete.id);
-    setPendingDelete(null);
-  };
-
   return (
     <>
       <LibraryFilterBar
@@ -514,9 +476,9 @@ export function SchedulerTab(): ReactElement {
         <>
           <ScheduleTable
             schedules={pageResult.pageItems}
-            onView={setViewSchedule}
-            onRun={handleRun}
-            onToggle={handleToggle}
+            onView={actions.schedules.setView}
+            onRun={actions.schedules.run}
+            onToggle={actions.schedules.toggleEnabled}
           />
           <Pagination
             page={pageResult.page}
@@ -542,11 +504,11 @@ export function SchedulerTab(): ReactElement {
                 <ScheduleCard
                   key={schedule.id}
                   schedule={schedule}
-                  onView={setViewSchedule}
-                  onRun={handleRun}
-                  onToggle={handleToggle}
-                  onEdit={handleEdit}
-                  onDelete={setPendingDelete}
+                  onView={actions.schedules.setView}
+                  onRun={actions.schedules.run}
+                  onToggle={actions.schedules.toggleEnabled}
+                  onEdit={actions.schedules.edit}
+                  onDelete={actions.schedules.requestDelete}
                   compact={compact}
                   hideCategory
                 />
@@ -561,11 +523,11 @@ export function SchedulerTab(): ReactElement {
               <ScheduleCard
                 key={schedule.id}
                 schedule={schedule}
-                onView={setViewSchedule}
-                onRun={handleRun}
-                onToggle={handleToggle}
-                onEdit={handleEdit}
-                onDelete={setPendingDelete}
+                onView={actions.schedules.setView}
+                onRun={actions.schedules.run}
+                onToggle={actions.schedules.toggleEnabled}
+                onEdit={actions.schedules.edit}
+                onDelete={actions.schedules.requestDelete}
                 compact={compact}
               />
             ))}
@@ -573,34 +535,7 @@ export function SchedulerTab(): ReactElement {
         )
       )}
 
-      <ConfirmDialog
-        open={pendingDelete !== null}
-        title={t("scheduler.deleteConfirmTitle")}
-        message={t("scheduler.deleteConfirm", {
-          name: pendingDelete?.name ?? "",
-        })}
-        confirmLabel={t("common.delete")}
-        danger
-        onConfirm={confirmDelete}
-        onCancel={() => setPendingDelete(null)}
-      />
-
-      <ScheduleView
-        schedule={viewSchedule}
-        onClose={() => setViewSchedule(null)}
-        onEdit={(schedule) => {
-          setViewSchedule(null);
-          handleEdit(schedule);
-        }}
-        onRun={(schedule) => {
-          setViewSchedule(null);
-          handleRun(schedule);
-        }}
-        onDelete={(schedule) => {
-          setViewSchedule(null);
-          setPendingDelete(schedule);
-        }}
-      />
+      <LibraryEntityDialogs actions={actions} />
     </>
   );
 }

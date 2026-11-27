@@ -82,7 +82,7 @@ import { useWorkflowStore } from "../../stores/workflowStore";
 import type { Command, MiniApp, Schedule, Workflow } from "../../types";
 import { listMiniAppsFromDb } from "../../utils/miniappRepository";
 import { Library } from "./Library";
-import { UNCATEGORIZED_FILTER } from "./libraryCategoryFilter";
+import { UNCATEGORIZED_FILTER } from "../../utils/categoryOptions";
 
 // The custom Dropdown calls scrollIntoView on its active option; jsdom does
 // not implement it. Stub so the header popup can open under the runner.

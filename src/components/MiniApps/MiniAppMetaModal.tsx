@@ -11,8 +11,8 @@ import type { Platform } from "../../types/platform";
 import { ALL_PLATFORMS, isPlatform as isPlatformValue } from "../../types/platform";
 import {
   CATEGORY_NEW_SENTINEL,
-  CATEGORY_NONE_SENTINEL,
-} from "../CommandForm/formState";
+} from "../../utils/categoryOptions";
+import { buildFormCategoryOptions } from "../../utils/categoryOptions";
 import { CancelIcon, CheckIcon } from "../icons";
 import { Dropdown } from "../Dropdown";
 import type { DropdownOption } from "../Dropdown";
@@ -80,27 +80,16 @@ export function MiniAppMetaModal({
   const [newCategoryDraft, setNewCategoryDraft] = useState<string>("");
   const [sessionCategories, setSessionCategories] = useState<string[]>([]);
 
-  const categoryOptions: ReadonlyArray<DropdownOption> = useMemo(() => {
-    const seen = new Set<string>();
-    const names: string[] = [];
-    const consider = (raw: string): void => {
-      const trimmed = raw.trim();
-      if (trimmed === "") return;
-      const key = trimmed.toLowerCase();
-      if (seen.has(key)) return;
-      seen.add(key);
-      names.push(trimmed);
-    };
-    for (const c of categorySuggestions) consider(c);
-    for (const c of sessionCategories) consider(c);
-    consider(categoryId ?? "");
-    names.sort((a, b) => a.localeCompare(b));
-    return [
-      { value: CATEGORY_NONE_SENTINEL, label: t("miniapps.editor.categorySelect") },
-      ...names.map((n) => ({ value: n, label: n })),
-      { value: CATEGORY_NEW_SENTINEL, label: t("miniapps.editor.categoryNew") },
-    ];
-  }, [categorySuggestions, sessionCategories, categoryId, t]);
+  const categoryOptions: ReadonlyArray<DropdownOption> = useMemo(
+    () =>
+      buildFormCategoryOptions({
+        suggestionSources: [categorySuggestions, sessionCategories],
+        current: categoryId ?? "",
+        noneLabel: t("miniapps.editor.categorySelect"),
+        newLabel: t("miniapps.editor.categoryNew"),
+      }),
+    [categorySuggestions, sessionCategories, categoryId, t],
+  );
 
   const handleCategorySelect = useCallback((next: string): void => {
     if (next === CATEGORY_NEW_SENTINEL) {
