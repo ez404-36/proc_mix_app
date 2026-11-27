@@ -106,7 +106,7 @@ export function useLibraryEntityActions(): LibraryEntityActions {
   const setCommandEditorTarget = useUIStore((s) => s.setCommandEditorTarget);
   const setCommandEditorDirty = useUIStore((s) => s.setCommandEditorDirty);
   const setEditorWorkflowId = useUIStore((s) => s.setEditorWorkflowId);
-  const setMiniappEditorId = useUIStore((s) => s.setMiniappEditorId);
+  const setMiniappEditorTarget = useUIStore((s) => s.setMiniappEditorTarget);
   const setScheduleEditorTarget = useUIStore((s) => s.setScheduleEditorTarget);
 
   const commands = useMemo(() => globalCommands(allCommands), [allCommands]);
@@ -215,7 +215,7 @@ export function useLibraryEntityActions(): LibraryEntityActions {
     miniapps: {
       toggleFavorite: toggleMiniAppFavorite,
       edit: (miniapp) => {
-        setMiniappEditorId(miniapp.id);
+        setMiniappEditorTarget({ mode: "edit", miniappId: miniapp.id });
         setView("miniapp-editor");
       },
       run: (miniapp) => {

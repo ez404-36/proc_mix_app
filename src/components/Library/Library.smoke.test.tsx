@@ -153,7 +153,7 @@ function resetStores(): void {
     editorWorkflowId: null,
     currentView: "library",
     commandEditorTarget: null,
-    miniappEditorId: null,
+    miniappEditorTarget: null,
     miniappRunnerId: null,
     scheduleEditorTarget: null,
   });
@@ -946,13 +946,16 @@ describe("Library Mini-Apps tab", () => {
     });
 
     expect(useUIStore.getState().currentView).toBe("miniapp-editor");
-    expect(useUIStore.getState().miniappEditorId).toBe("ma-1");
+    expect(useUIStore.getState().miniappEditorTarget).toEqual({
+      mode: "edit",
+      miniappId: "ma-1",
+    });
   });
 
   it("New Mini-App navigates to the editor with no target id", async () => {
     useUIStore.setState({
       libraryTab: "miniapps",
-      miniappEditorId: "ma-1",
+      miniappEditorTarget: { mode: "edit", miniappId: "ma-1" },
     });
     useMiniAppStore.setState({
       miniapps: [makeMiniApp({ id: "ma-1" })],
@@ -968,7 +971,10 @@ describe("Library Mini-Apps tab", () => {
     });
 
     expect(useUIStore.getState().currentView).toBe("miniapp-editor");
-    expect(useUIStore.getState().miniappEditorId).toBeNull();
+    expect(useUIStore.getState().miniappEditorTarget).toEqual({
+      mode: "create",
+      miniappId: null,
+    });
   });
 
   it("right-click Delete raises a confirm dialog, and confirming removes the mini-app", async () => {

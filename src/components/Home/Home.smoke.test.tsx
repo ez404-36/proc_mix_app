@@ -151,7 +151,7 @@ function resetStores(): void {
     commandEditorTarget: null,
     commandEditorDirty: false,
     editorWorkflowId: null,
-    miniappEditorId: null,
+    miniappEditorTarget: null,
   });
 }
 
@@ -392,7 +392,10 @@ describe("Home mini-app tiles — favorites section", () => {
     });
 
     expect(useUIStore.getState().currentView).toBe("miniapp-editor");
-    expect(useUIStore.getState().miniappEditorId).toBe("ma-1");
+    expect(useUIStore.getState().miniappEditorTarget).toEqual({
+      mode: "edit",
+      miniappId: "ma-1",
+    });
   });
 
   it("right-click Favorite toggles the mini-app's favorite flag", () => {

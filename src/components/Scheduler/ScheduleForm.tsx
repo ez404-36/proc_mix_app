@@ -81,6 +81,12 @@ import {
 interface ScheduleFormProps {
   /** The schedule being edited, or `null` to create a new one. */
   schedule: Schedule | null;
+  /**
+   * Pre-filled category NAME for create mode, supplied by the by-category
+   * Library view's "+ Создать" flow. Ignored when editing an existing
+   * schedule (the stored category always wins there).
+   */
+  initialCategory?: string;
   /** Leave the editor (back to the Scheduler list) — called on Save / Cancel. */
   onClose: () => void;
 }
@@ -98,6 +104,7 @@ function formatTime(iso: string): string {
 
 export function ScheduleForm({
   schedule,
+  initialCategory,
   onClose,
 }: ScheduleFormProps): ReactElement {
   const { t } = useTranslation();
@@ -114,7 +121,13 @@ export function ScheduleForm({
   // Category grouping (shared vocabulary with commands / workflows /
   // mini-apps). Stored as the free-form category NAME, like every other
   // entity; "" = uncategorized.
-  const [category, setCategory] = useState(CATEGORY_NONE_SENTINEL);
+  // Create mode seeds from the by-category pre-fill (a stored category
+  // NAME); edit mode seeds from the schedule in the reset effect below.
+  const [category, setCategory] = useState(() =>
+    schedule === null && initialCategory !== undefined
+      ? initialCategory
+      : CATEGORY_NONE_SENTINEL,
+  );
   // Inline "new category" editor state (mirrors CommandForm's flow).
   const [addingCategory, setAddingCategory] = useState(false);
   const [newCategoryDraft, setNewCategoryDraft] = useState("");

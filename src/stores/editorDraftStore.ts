@@ -206,6 +206,14 @@ interface EditorDraftState {
   setSelectedNodeId: (id: string | null) => void;
   /** Replace the draft with a fresh build for `targetId`. Resets history + baseline. */
   reset: (targetId: string | null, draft: EditorDraft) => void;
+  /**
+   * Replace the draft with a brand-new blank one, optionally pre-filling
+   * the category NAME (by-category Library "create" flow). Unlike the
+   * canvas's hydrate effect, this always starts FRESH — an explicit
+   * "create new" action must not silently resurrect a leftover
+   * in-progress draft from a previous new-workflow session.
+   */
+  startNewDraft: (initialCategoryId?: string | null) => void;
 
   /**
    * Capture the CURRENT draft onto the undo stack as one discrete action.
@@ -310,6 +318,14 @@ export const useEditorDraftStore = create<EditorDraftState>()((set, get) => ({
       future: [],
       lastSavedAt: draft.lastSavedAt,
     }),
+
+  startNewDraft: (initialCategoryId) => {
+    const draft = buildDraftForTarget(null, []);
+    const meta: WorkflowMeta = initialCategoryId
+      ? { ...draft.meta, categoryId: initialCategoryId }
+      : draft.meta;
+    get().reset(null, { ...draft, meta });
+  },
 
   pushHistory: () =>
     set((state) => {

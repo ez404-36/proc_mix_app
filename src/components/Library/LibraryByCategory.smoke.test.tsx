@@ -368,4 +368,51 @@ describe("Library unified by-category mode", () => {
     expect(screen.getByText("Ping host")).toBeTruthy();
     expect(screen.queryByText("Build app")).toBeNull();
   });
+
+  it("+ Create opens the entity picker and pre-fills the header category", async () => {
+    stageFixture();
+    useUIStore.setState({
+      libraryDisplayMode: "categories",
+      libraryCategoryFilter: "Build",
+    });
+    await renderInCategoriesMode();
+
+    // The header button opens the entity-type picker…
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    });
+    expect(screen.getByText("What do you want to create?")).toBeTruthy();
+
+    // …and picking "Command" navigates to the command editor's create form
+    // with the header category pre-filled.
+    act(() => {
+      fireEvent.click(screen.getByRole("option", { name: /^Command/ }));
+    });
+    expect(useUIStore.getState().currentView).toBe("command-editor");
+    expect(useUIStore.getState().commandEditorTarget).toEqual({
+      mode: "create",
+      commandId: null,
+      initialCategory: "Build",
+    });
+  });
+
+  it("+ Create with no specific category omits the pre-fill", async () => {
+    stageFixture();
+    useUIStore.setState({ libraryDisplayMode: "categories" });
+    await renderInCategoriesMode();
+
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    });
+    act(() => {
+      fireEvent.click(screen.getByRole("option", { name: /^Schedule/ }));
+    });
+
+    expect(useUIStore.getState().currentView).toBe("scheduler-editor");
+    // `toEqual` is exact: no `initialCategory` key may be present.
+    expect(useUIStore.getState().scheduleEditorTarget).toEqual({
+      mode: "create",
+      scheduleId: null,
+    });
+  });
 });

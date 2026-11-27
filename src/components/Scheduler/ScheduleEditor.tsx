@@ -56,5 +56,13 @@ export function ScheduleEditor(): ReactElement | null {
 
   if (targetInvalid || target === null) return null;
 
-  return <ScheduleForm schedule={schedule} onClose={handleClose} />;
+  return (
+    <ScheduleForm
+      schedule={schedule}
+      initialCategory={
+        target.mode === "create" ? target.initialCategory : undefined
+      }
+      onClose={handleClose}
+    />
+  );
 }

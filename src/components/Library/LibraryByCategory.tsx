@@ -28,8 +28,14 @@ import {
 import {
   UNCATEGORIZED_FILTER,
 } from "../../utils/categoryOptions";
+import { Dropdown, type DropdownOption } from "../Dropdown";
+import { PlusIcon } from "../icons";
 import { useCollapsedGroups } from "../../hooks/useCollapsedGroups";
 import { useLibraryEntityActions } from "../../hooks/useLibraryEntityActions";
+import {
+  EntityTypeDialog,
+  type LibraryEntityType,
+} from "./EntityTypeDialog";
 import { ScheduleCard } from "../Scheduler";
 import { LibraryEntityDialogs } from "./LibraryEntityDialogs";
 import { CategoryGroupSection } from "./CategoryGroupSection";
@@ -52,6 +58,9 @@ interface CategoryBucket {
 
 export function LibraryByCategory({
   categoryFilter,
+  categoryOptions,
+  onCategoryFilterChange,
+  onCreate,
 }: {
   /**
    * Category filter from `uiStore.libraryCategoryFilter`, normalized by the
@@ -59,6 +68,15 @@ export function LibraryByCategory({
    * degrades to "all", like the per-tab filters do).
    */
   categoryFilter: string;
+  /** Dropdown options for the toolbar's category filter (see `Library`). */
+  categoryOptions: ReadonlyArray<DropdownOption>;
+  /** Update `uiStore.libraryCategoryFilter` ("" = all categories). */
+  onCategoryFilterChange: (value: string) => void;
+  /**
+   * Navigate to the chosen entity type's default creation form (the
+   * "+ Создать" flow; the caller owns the navigation + category pre-fill).
+   */
+  onCreate: (type: LibraryEntityType) => void;
 }): ReactElement {
   const { t } = useTranslation();
   const allCommands = useCommandStore((s) => s.commands);
@@ -70,6 +88,8 @@ export function LibraryByCategory({
   // like every classic tab. Schedules carry no tags, so they only respond
   // to the query.
   const [activeTags, setActiveTags] = useState<string[]>([]);
+  // The entity-type picker for the "+ Создать" button in the toolbar.
+  const [createDialogOpen, setCreateDialogOpen] = useState<boolean>(false);
   const { collapsedGroups, toggleGroupOpen } = useCollapsedGroups();
   // Card wiring (edit/view/run/delete/favorite) + staged-delete and
   // view-modal state — shared with the classic tabs via the hook.
@@ -348,6 +368,22 @@ export function LibraryByCategory({
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
+        <Dropdown
+          value={categoryFilter}
+          options={categoryOptions}
+          onChange={onCategoryFilterChange}
+          ariaLabel={t("library.filterByCategory")}
+        />
+        <button
+          type="button"
+          className="btn btn--primary library-toolbar__create"
+          onClick={() => setCreateDialogOpen(true)}
+          aria-label={t("library.createButton")}
+          title={t("library.createButton")}
+        >
+          <PlusIcon />
+          {t("library.createButton")}
+        </button>
       </div>
 
       {allTags.length > 0 ? (
@@ -421,6 +457,15 @@ export function LibraryByCategory({
 
       {/* Delete-confirm + read-only view dialogs, shared with the tabs. */}
       <LibraryEntityDialogs actions={actions} />
+
+      <EntityTypeDialog
+        open={createDialogOpen}
+        onSelect={(type) => {
+          setCreateDialogOpen(false);
+          onCreate(type);
+        }}
+        onCancel={() => setCreateDialogOpen(false)}
+      />
     </>
   );
 }

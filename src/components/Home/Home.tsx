@@ -457,7 +457,7 @@ function MiniAppRow({ miniapp }: { miniapp: MiniApp }): ReactElement {
   // History-aware delete — see Library.tsx for the rationale.
   const deleteMiniApp = deleteMiniAppWithHistory;
   const setView = useUIStore((s) => s.setView);
-  const setMiniappEditorId = useUIStore((s) => s.setMiniappEditorId);
+  const setMiniappEditorTarget = useUIStore((s) => s.setMiniappEditorTarget);
   const isRunning = useMiniAppWindowStore((s) => s.runningIds.has(miniapp.id));
   const displayName = getMiniAppName(miniapp, t);
   const displayDesc = getMiniAppDescription(miniapp, t);
@@ -465,7 +465,7 @@ function MiniAppRow({ miniapp }: { miniapp: MiniApp }): ReactElement {
   const [confirmOpen, setConfirmOpen] = useState<boolean>(false);
 
   const handleEdit = (): void => {
-    setMiniappEditorId(miniapp.id);
+    setMiniappEditorTarget({ mode: "edit", miniappId: miniapp.id });
     setView("miniapp-editor");
   };
 

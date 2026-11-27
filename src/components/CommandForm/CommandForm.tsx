@@ -144,6 +144,11 @@ export interface CommandFormProps {
    */
   initialScript?: string;
   /**
+   * Pre-filled category NAME for create mode, supplied by the by-category
+   * Library view's "+ Создать" flow. Ignored in edit mode.
+   */
+  initialCategory?: string;
+  /**
    * Scope to stamp on a command created from this form. `"local"` (paired
    * with {@link initialWorkflowId}) is passed when the create flow is
    * launched from a workflow editor; the resulting command is hidden from the
@@ -185,6 +190,7 @@ export function CommandForm(props: CommandFormProps): ReactElement | null {
     categorySuggestions = [],
     tagSuggestions = [],
     initialScript,
+    initialCategory,
     initialScope,
     initialWorkflowId,
   } = props;
@@ -217,7 +223,16 @@ export function CommandForm(props: CommandFormProps): ReactElement | null {
   // id (or "create" for the create path) so re-opening the same edit target
   // resets the form rather than retaining stale typing from a previous open.
   const initial = useMemo(
-    () => buildInitialState(command, mode, t, platform, availableShells, initialScript),
+    () =>
+      buildInitialState(
+        command,
+        mode,
+        t,
+        platform,
+        availableShells,
+        initialScript,
+        initialCategory,
+      ),
     // `t` deliberately not in deps: changing language while the form is open
     // should not overwrite what the user has typed.
     // `initialScript` is intentionally omitted: it's the one-shot seed value

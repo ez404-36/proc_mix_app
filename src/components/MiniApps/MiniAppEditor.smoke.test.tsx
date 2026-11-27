@@ -143,7 +143,10 @@ function resetStores(miniapp: MiniApp | null): void {
   useCommandStore.setState({ commands: [] });
   useUIStore.setState({
     currentView: "miniapp-editor",
-    miniappEditorId: miniapp === null ? null : miniapp.id,
+    miniappEditorTarget:
+      miniapp === null
+        ? { mode: "create", miniappId: null }
+        : { mode: "edit", miniappId: miniapp.id },
     miniappEditorDirty: false,
     pendingNavigation: null,
   });
@@ -921,7 +924,10 @@ describe("MiniAppEditor — saving a brand-new unnamed draft", () => {
     expect(created).toHaveLength(1);
     expect(created[0]?.name).toBe("VPN Panel");
     // The editor adopts the created id so a subsequent Save updates it.
-    expect(useUIStore.getState().miniappEditorId).toBe(created[0]?.id);
+    expect(useUIStore.getState().miniappEditorTarget).toEqual({
+      mode: "edit",
+      miniappId: created[0]?.id,
+    });
   });
 
   it("Cancel in the save-mode modal closes it without persisting", () => {
@@ -958,6 +964,6 @@ describe("MiniAppEditor — saving a brand-new unnamed draft", () => {
 
     expect(useMiniAppStore.getState().miniapps[0]?.name).toBe("Deploy panel");
     expect(useUIStore.getState().currentView).toBe("library");
-    expect(useUIStore.getState().miniappEditorId).toBeNull();
+    expect(useUIStore.getState().miniappEditorTarget).toBeNull();
   });
 });

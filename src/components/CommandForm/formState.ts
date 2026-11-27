@@ -222,6 +222,11 @@ export function buildInitialState(
   availableShells: ReadonlyArray<Shell>,
   /** Optional pre-filled script for the create path (from ScriptFirstCreator). */
   initialScript?: string,
+  /**
+   * Optional pre-filled category NAME for the create path (from the
+   * by-category Library view's "+ Создать" flow).
+   */
+  initialCategory?: string,
 ): FormState {
   if (mode === "edit" && command) {
     // For seeds, use the localized labels so the user sees and edits the
@@ -265,7 +270,9 @@ export function buildInitialState(
     script: initialScript ?? "",
     shell: pickCreateModeShell(platform, availableShells),
     tags: [],
-    category: "",
+    // When coming from the by-category create flow, the category is
+    // pre-filled (a stored free-form NAME, same as every entity).
+    category: initialCategory ?? "",
     // New commands default to non-elevated. Users can opt-in
     // explicitly with the checkbox.
     runAsAdmin: false,

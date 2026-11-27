@@ -1115,6 +1115,14 @@ select {
   padding: 6px 10px;
 }
 
+/* Standard-size create action: the unified view's "+ Создать" must match the
+ * tabs-row create buttons (default `.btn` sizing), not the enlarged toolbar
+ * variant above — same precedent as the icon-only reset. */
+.library-toolbar .btn--primary.library-toolbar__create {
+  padding: 6px 12px;
+  font-size: 13px;
+}
+
 .input {
   flex: 1;
   padding: 8px 12px;
@@ -10451,6 +10459,44 @@ body.is-editor-fullscreen .output-panel {
 }
 
 .miniapp-template-dialog__item-desc {
+  margin-top: 2px;
+  font-size: 0.8125rem;
+  color: var(--color-text-muted);
+  line-height: 1.4;
+}
+
+/* ---- Library "Create entity" dialog -------------------------------------- */
+/* The by-category view's "+ Создать" entity-type picker. Same construction
+   as the mini-app template dialog above: a clickable list inside
+   `.command-form--confirm`, styled after CommandPalette's rows. */
+.entity-type-dialog__list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 12px 0 0;
+  padding: 0 12px;
+  max-height: 320px;
+  overflow: auto;
+}
+
+.entity-type-dialog__item {
+  padding: 10px 12px;
+  border-radius: 6px;
+  cursor: pointer;
+  border: 1px solid transparent;
+}
+
+.entity-type-dialog__item:hover {
+  background: var(--color-bg);
+}
+
+.entity-type-dialog__item-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-text);
+}
+
+.entity-type-dialog__item-desc {
   margin-top: 2px;
   font-size: 0.8125rem;
   color: var(--color-text-muted);

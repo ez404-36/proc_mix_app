@@ -11,6 +11,7 @@ import { useMiniAppStore } from "../../stores/miniappStore";
 import type { NewMiniAppInput } from "../../stores/miniappStore";
 import { useMiniAppWindowStore } from "../../stores/miniappWindowStore";
 import { buildMiniAppSeedsForPlatform } from "../../stores/miniappSeeds";
+import { useEditorDraftStore } from "../../stores/editorDraftStore";
 import { useScheduleStore } from "../../stores/scheduleStore";
 import { useUIStore } from "../../stores/uiStore";
 import { useWorkflowStore } from "../../stores/workflowStore";
@@ -51,8 +52,8 @@ import { CategoryGroupSection } from "./CategoryGroupSection";
 import { CommandCard, MiniAppCard, WorkflowCard } from "./LibraryCards";
 import { LibraryByCategory } from "./LibraryByCategory";
 import { libraryCategoryFilterOptions } from "./libraryCategoryFilter";
+import type { LibraryEntityType } from "./EntityTypeDialog";
 import { UNCATEGORIZED_FILTER } from "../../utils/categoryOptions";
-import { Dropdown } from "../Dropdown";
 import type { SortOption } from "../ListControls/ListControls";
 import { Pagination } from "../Pagination/Pagination";
 import { HelpTooltip } from "../HelpTooltip";
@@ -776,7 +777,7 @@ function MiniAppsTab(): ReactElement {
   const miniapps = useMiniAppStore((s) => s.miniapps);
   const hydrated = useMiniAppStore((s) => s.hydrated);
   const setView = useUIStore((s) => s.setView);
-  const setMiniappEditorId = useUIStore((s) => s.setMiniappEditorId);
+  const setMiniappEditorTarget = useUIStore((s) => s.setMiniappEditorTarget);
   const miniappsView = useUIStore((s) => s.miniappsView);
   const updateMiniappsView = useUIStore((s) => s.updateMiniappsView);
   const actions = useLibraryEntityActions();
@@ -918,7 +919,7 @@ function MiniAppsTab(): ReactElement {
   const compact = miniappsView.mode === "compact";
 
   const handleCreate = (): void => {
-    setMiniappEditorId(null);
+    setMiniappEditorTarget({ mode: "create", miniappId: null });
     setView("miniapp-editor");
   };
 
@@ -1056,7 +1057,7 @@ export function Library(): ReactElement {
   const setCommandEditorTarget = useUIStore((s) => s.setCommandEditorTarget);
   const setCommandEditorDirty = useUIStore((s) => s.setCommandEditorDirty);
   const setEditorWorkflowId = useUIStore((s) => s.setEditorWorkflowId);
-  const setMiniappEditorId = useUIStore((s) => s.setMiniappEditorId);
+  const setMiniappEditorTarget = useUIStore((s) => s.setMiniappEditorTarget);
   const setScheduleEditorTarget = useUIStore((s) => s.setScheduleEditorTarget);
 
   // Templates offered by the "From template" dialog, resolved for the host
@@ -1110,8 +1111,58 @@ export function Library(): ReactElement {
   };
 
   const handleNewMiniApp = (): void => {
-    setMiniappEditorId(null);
+    setMiniappEditorTarget({ mode: "create", miniappId: null });
     setView("miniapp-editor");
+  };
+
+  /**
+   * By-category "create" flow: navigate to the chosen entity type's default
+   * creation form. A specific category selected in the header (not "all",
+   * not the uncategorized sentinel) pre-fills the new entity's Category
+   * field; "all" / uncategorized leave the form's default blank category.
+   * The "+ Создать" button + entity-type picker live in `LibraryByCategory`.
+   */
+  const handleCreateEntity = (type: LibraryEntityType): void => {
+    const initialCategory =
+      effectiveCategoryFilter !== "" &&
+      effectiveCategoryFilter !== UNCATEGORIZED_FILTER
+        ? effectiveCategoryFilter
+        : undefined;
+    switch (type) {
+      case "command":
+        setCommandEditorDirty(false);
+        setCommandEditorTarget({
+          mode: "create",
+          commandId: null,
+          initialCategory,
+        });
+        setView("command-editor");
+        break;
+      case "workflow":
+        // A fresh blank draft (never a leftover in-progress one), with the
+        // header category stamped into its metadata — the canvas's hydrate
+        // effect preserves a same-target draft, so seed it BEFORE navigating.
+        useEditorDraftStore.getState().startNewDraft(initialCategory);
+        setEditorWorkflowId(null);
+        setView("editor");
+        break;
+      case "schedule":
+        setScheduleEditorTarget({
+          mode: "create",
+          scheduleId: null,
+          initialCategory,
+        });
+        setView("scheduler-editor");
+        break;
+      case "miniapp":
+        setMiniappEditorTarget({
+          mode: "create",
+          miniappId: null,
+          initialCategory,
+        });
+        setView("miniapp-editor");
+        break;
+    }
   };
 
   /**
@@ -1154,14 +1205,8 @@ export function Library(): ReactElement {
           <p className="view-subtitle">{t("library.subtitle")}</p>
         </div>
         <div className="view-header__actions">
-          {libraryDisplayMode === "categories" ? (
-            <Dropdown
-              value={effectiveCategoryFilter}
-              options={libraryCategoryFilterOptions(allCategories, t)}
-              onChange={setLibraryCategoryFilter}
-              ariaLabel={t("library.filterByCategory")}
-            />
-          ) : null}
+          {/* The category filter lives in the by-category view's toolbar
+              (right of the search field) — see `LibraryByCategory`. */}
           <div className="view-mode-toggle" role="group">
             <button
               type="button"
@@ -1267,7 +1312,12 @@ export function Library(): ReactElement {
       ) : null}
 
       {libraryDisplayMode === "categories" ? (
-        <LibraryByCategory categoryFilter={effectiveCategoryFilter} />
+        <LibraryByCategory
+          categoryFilter={effectiveCategoryFilter}
+          categoryOptions={libraryCategoryFilterOptions(allCategories, t)}
+          onCategoryFilterChange={setLibraryCategoryFilter}
+          onCreate={handleCreateEntity}
+        />
       ) : libraryTab === "commands" ? (
         <CommandsTab />
       ) : libraryTab === "workflows" ? (
@@ -1284,6 +1334,7 @@ export function Library(): ReactElement {
         onSelect={handleSelectTemplate}
         onCancel={() => setTemplateDialogOpen(false)}
       />
+
     </div>
   );
 }

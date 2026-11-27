@@ -7,9 +7,10 @@
 // widget` MIME), the same pattern as the workflow palette. On-canvas widget
 // repositioning uses a pointer-capture drag snapped to an 8px grid, the same
 // pattern as the Terminal split handle. The target to edit comes from
-// `useUIStore.miniappEditorId` (null → create new, a string → edit that
-// mini-app); leaving is an explicit navigation back to the Mini-Apps list. A
-// local draft (`MiniApp`) isolates edits until Save.
+// `useUIStore.miniappEditorTarget` (create vs. edit, with the mini-app id to
+// edit and an optional by-category category pre-fill); leaving is an explicit
+// navigation back to the Mini-Apps list. A local draft (`MiniApp`) isolates
+// edits until Save.
 //
 // The properties inspector reuses the per-kind sub-forms below (ActionEditor,
 // StatusSourceEditor, StatusConfigFields, MappingEditor, …) unchanged.
@@ -182,14 +183,32 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return target.isContentEditable;
 }
 
+/**
+ * Build the draft the editor opens with: a clone of the mini-app being
+ * edited, or a blank draft carrying the by-category create flow's category
+ * pre-fill. Extracted so `draft` and its baseline fingerprint are seeded
+ * from the SAME object — a pre-filled category must not read as an unsaved
+ * change.
+ */
+function makeOpeningDraft(
+  existing: MiniApp | null,
+  initialCategoryId: string | undefined,
+): MiniApp {
+  if (existing !== null) return structuredClone(existing);
+  const blank = blankDraft();
+  return initialCategoryId !== undefined
+    ? { ...blank, categoryId: initialCategoryId }
+    : blank;
+}
+
 // ===========================================================================
 // Editor
 // ===========================================================================
 
 export function MiniAppEditor(): ReactElement | null {
   const { t } = useTranslation();
-  const editorId = useUIStore((s) => s.miniappEditorId);
-  const setMiniappEditorId = useUIStore((s) => s.setMiniappEditorId);
+  const target = useUIStore((s) => s.miniappEditorTarget);
+  const setMiniappEditorTarget = useUIStore((s) => s.setMiniappEditorTarget);
   const setView = useUIStore((s) => s.setView);
   const setLibraryTab = useUIStore((s) => s.setLibraryTab);
   const requestNavigation = useUIStore((s) => s.requestNavigation);
@@ -204,7 +223,20 @@ export function MiniAppEditor(): ReactElement | null {
   const updateMiniApp = useMiniAppStore((s) => s.updateMiniApp);
   const commands = useCommandStore((s) => s.commands);
 
+  // The id being edited (`null` while creating). Derived from the target so
+  // the rest of the component keeps its id-based contract.
+  const editorId =
+    target !== null && target.mode === "edit" ? target.miniappId : null;
+
   const editing = editorId !== null;
+
+  // Create mode carries an optional category NAME pre-fill (the by-category
+  // Library view's "+ Создать" flow). Read once below when the opening draft
+  // is built; edit mode always ignores it.
+  const initialCategoryId =
+    target !== null && target.mode === "create"
+      ? target.initialCategory
+      : undefined;
 
   const existing = useMemo(
     () => (editorId === null ? null : miniapps.find((m) => m.id === editorId) ?? null),
@@ -229,21 +261,21 @@ export function MiniAppEditor(): ReactElement | null {
   // back to the list so we never render an orphaned editor.
   useEffect(() => {
     if (editorId !== null && existing === null) {
-      setMiniappEditorId(null);
+      setMiniappEditorTarget(null);
       setLibraryTab("miniapps");
       setView("library");
     }
-  }, [editorId, existing, setMiniappEditorId, setLibraryTab, setView]);
+  }, [editorId, existing, setMiniappEditorTarget, setLibraryTab, setView]);
 
   const [draft, setDraft] = useState<MiniApp>(() =>
-    existing ? structuredClone(existing) : blankDraft(),
+    makeOpeningDraft(existing, initialCategoryId),
   );
 
   // Fingerprint of the last SAVED (or freshly opened) state. `draft` is
   // compared against it to derive `isDirty`; a successful save re-baselines it
   // so saving clears the unsaved-changes guard without leaving the editor.
   const [baseline, setBaseline] = useState<string>(() =>
-    fingerprintDraft(existing ? existing : blankDraft()),
+    fingerprintDraft(makeOpeningDraft(existing, initialCategoryId)),
   );
 
   // Which mini-app the current draft was baselined from. Keyed on the ID, NOT
@@ -439,7 +471,7 @@ export function MiniAppEditor(): ReactElement | null {
       // lockstep so the id-change effect does not treat this as "open a
       // different mini-app" and reset the draft.
       baselinedIdRef.current = created.id;
-      setMiniappEditorId(created.id);
+      setMiniappEditorTarget({ mode: "edit", miniappId: created.id });
     }
     // Re-baseline: the draft as saved becomes the new clean state.
     setBaseline(fingerprintDraft({ ...draft, name }));
@@ -453,7 +485,7 @@ export function MiniAppEditor(): ReactElement | null {
     existing,
     updateMiniApp,
     addMiniApp,
-    setMiniappEditorId,
+    setMiniappEditorTarget,
   ]);
 
   const handleSave = useCallback((): void => {
@@ -484,7 +516,7 @@ export function MiniAppEditor(): ReactElement | null {
     // `setMiniappEditorDirty(false)` runs from the effect on the next render;
     // navigate imperatively to avoid depending on that ordering.
     setMiniappEditorDirty(false);
-    setMiniappEditorId(null);
+    setMiniappEditorTarget(null);
     setLibraryTab("miniapps");
     setView("library");
   }, [
@@ -493,7 +525,7 @@ export function MiniAppEditor(): ReactElement | null {
     persistDraft,
     t,
     setMiniappEditorDirty,
-    setMiniappEditorId,
+    setMiniappEditorTarget,
     setLibraryTab,
     setView,
   ]);
@@ -513,7 +545,7 @@ export function MiniAppEditor(): ReactElement | null {
       // The draft is clean now, so this navigates straight through the
       // unsaved-changes guard — same contract as `handleSaveAndClose`.
       setMiniappEditorDirty(false);
-      setMiniappEditorId(null);
+      setMiniappEditorTarget(null);
       setLibraryTab("miniapps");
       setView("library");
     }
@@ -522,7 +554,7 @@ export function MiniAppEditor(): ReactElement | null {
     persistDraft,
     t,
     setMiniappEditorDirty,
-    setMiniappEditorId,
+    setMiniappEditorTarget,
     setLibraryTab,
     setView,
   ]);

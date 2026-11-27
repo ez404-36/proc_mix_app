@@ -81,12 +81,18 @@
     "filterByCategory": "Filter by category",
     "allCategories": "All categories",
     "clearFilters": "Clear filters",
+    "createButton": "Create",
+    "createEntityTitle": "What do you want to create?",
+    "createEntityCommandDesc": "A runnable command template: script, variables, environment.",
+    "createEntityWorkflowDesc": "A chain of commands and steps in the visual editor.",
+    "createEntityScheduleDesc": "Runs automatically on a cron schedule.",
+    "createEntityMiniAppDesc": "A visual control panel built from widgets.",
     "deleteConfirmTitle": "Delete command?",
     "deleteConfirm": "Delete \"{{name}}\"? You can restore it from the History view, though older entries are eventually purged.",
     "newCommandLabel": "Command",
     "modeLists": "Lists",
     "modeCategories": "By categories",
-    "categoriesEmpty": "Nothing in the library yet. Create something from the Lists view."
+    "categoriesEmpty": "Nothing in the library yet. Create something with the 'Create' button."
   },
   "listView": {
     "controls": "List controls",
@@ -414,7 +420,7 @@
     "tabs": {
       "commands": "Commands",
       "workflows": "Workflows",
-    "schedules": "Scheduler",
+      "schedules": "Scheduler",
       "miniapps": "Mini-Apps"
     },
     "new": "New workflow",

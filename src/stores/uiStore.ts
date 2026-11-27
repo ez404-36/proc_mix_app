@@ -4,6 +4,7 @@ import type {
   CommandEditorTarget,
   CommandViewState,
   LibraryTab,
+  MiniAppEditorTarget,
   MiniAppViewState,
   ScheduleEditorTarget,
   ScheduleViewState,
@@ -98,13 +99,13 @@ interface UIState {
   scheduleEditorTarget: ScheduleEditorTarget | null;
   /**
    * Target for the full-screen mini-app editor (`miniapp-editor` view).
-   * `null` means "create a new mini-app"; a string is an existing
-   * `MiniApp.id` to edit. Set by the Mini-Apps list's New / Edit actions
-   * right before navigating to the editor; read by the editor view to
-   * resolve the mini-app to edit. Transient — not persisted, mirroring
-   * `editorWorkflowId`.
+   * `null` means the view is not active. Set by the Library's New / Edit
+   * mini-app actions right before navigating to the editor; read by the
+   * editor view to resolve the mini-app to edit (or the blank draft to
+   * create, with optional category pre-fill). Transient — not persisted,
+   * mirroring `commandEditorTarget`.
    */
-  miniappEditorId: string | null;
+  miniappEditorTarget: MiniAppEditorTarget | null;
   /**
    * The mini-app a `miniapp-runner` view should open. Set right before
    * navigating to the runner from the list's Run action. Transient — not
@@ -187,7 +188,7 @@ interface UIState {
   /** Update (or clear, with `null`) the live editor Script body. */
   setCommandEditorLiveScript: (script: string | null) => void;
   setScheduleEditorTarget: (target: ScheduleEditorTarget | null) => void;
-  setMiniappEditorId: (id: string | null) => void;
+  setMiniappEditorTarget: (target: MiniAppEditorTarget | null) => void;
   setMiniappRunnerId: (id: string | null) => void;
   setCommandEditorDirty: (dirty: boolean) => void;
   setMiniappEditorDirty: (dirty: boolean) => void;
@@ -248,7 +249,7 @@ const GUARDED_EDITOR_VIEWS = {
   },
   "miniapp-editor": {
     dirtyKey: "miniappEditorDirty",
-    reset: { miniappEditorDirty: false, miniappEditorId: null },
+    reset: { miniappEditorDirty: false, miniappEditorTarget: null },
   },
 } as const satisfies Record<
   string,
@@ -288,7 +289,7 @@ export const useUIStore = create<UIState>()(
       commandEditorTarget: null,
       commandEditorLiveScript: null,
       scheduleEditorTarget: null,
-      miniappEditorId: null,
+      miniappEditorTarget: null,
       miniappRunnerId: null,
       commandEditorDirty: false,
       miniappEditorDirty: false,
@@ -316,7 +317,7 @@ export const useUIStore = create<UIState>()(
         set({ commandEditorLiveScript: script }),
       setScheduleEditorTarget: (target) =>
         set({ scheduleEditorTarget: target }),
-      setMiniappEditorId: (id) => set({ miniappEditorId: id }),
+      setMiniappEditorTarget: (target) => set({ miniappEditorTarget: target }),
       setMiniappRunnerId: (id) => set({ miniappRunnerId: id }),
       setCommandEditorDirty: (dirty) => set({ commandEditorDirty: dirty }),
       setMiniappEditorDirty: (dirty) => set({ miniappEditorDirty: dirty }),

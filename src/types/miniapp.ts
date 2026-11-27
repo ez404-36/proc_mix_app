@@ -364,6 +364,24 @@ export interface MiniApp {
 export type MiniAppView = "miniapps" | "miniapp-editor" | "miniapp-runner";
 
 /**
+ * Target for the full-screen mini-app editor (`miniapp-editor` view).
+ * `mode` discriminates create vs. edit; `miniappId` is the existing
+ * `MiniApp.id` to edit, or `null` when creating — mirrors the
+ * `commandEditorTarget` contract for commands.
+ */
+export interface MiniAppEditorTarget {
+  mode: "create" | "edit";
+  miniappId: string | null;
+  /**
+   * Pre-fill the category (free-form name, like every entity's
+   * `categoryId`) when entering create mode from the by-category Library
+   * view ("+ Создать" flow with a specific category selected in the
+   * header). Ignored in edit mode.
+   */
+  initialCategory?: string;
+}
+
+/**
  * Lifecycle event for a mini-app's standalone runner window, streamed on the
  * `miniapp-window-event` Tauri channel. Mirrors the Rust `MiniAppWindowEvent`
  * enum (`platform::miniapp_window`) — `tag: "kind"`, camelCase fields. Every

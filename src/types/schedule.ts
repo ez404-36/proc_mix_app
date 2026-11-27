@@ -120,6 +120,12 @@ export function isCommandVariableValues(
 export interface ScheduleEditorTarget {
   mode: "create" | "edit";
   scheduleId: string | null;
+  /**
+   * Pre-fill the Category field when entering create mode from the
+   * by-category Library view ("+ Создать" flow with a specific category
+   * selected in the header). Ignored in edit mode.
+   */
+  initialCategory?: string;
 }
 
 /** Input accepted when creating a new schedule — the store fills the rest. */

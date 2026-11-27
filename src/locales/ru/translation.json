@@ -81,12 +81,18 @@
     "filterByCategory": "Фильтр по категории",
     "allCategories": "Все категории",
     "clearFilters": "Сбросить фильтры",
+    "createButton": "Создать",
+    "createEntityTitle": "Что создаём?",
+    "createEntityCommandDesc": "Шаблон команды для запуска: скрипт, переменные, окружение.",
+    "createEntityWorkflowDesc": "Цепочка команд и шагов в визуальном редакторе.",
+    "createEntityScheduleDesc": "Автозапуск по расписанию (cron).",
+    "createEntityMiniAppDesc": "Визуальная панель управления из виджетов.",
     "deleteConfirmTitle": "Удалить команду?",
     "deleteConfirm": "Удалить «{{name}}»? Её можно будет восстановить через раздел «История», но старые записи со временем удаляются.",
     "newCommandLabel": "Команда",
     "modeLists": "Списки",
     "modeCategories": "По категориям",
-    "categoriesEmpty": "В библиотеке пока пусто. Создайте что-нибудь в режиме «Списки»."
+    "categoriesEmpty": "В библиотеке пока пусто. Создайте что-нибудь кнопкой «Создать»."
   },
   "listView": {
     "controls": "Управление списком",
@@ -416,7 +422,7 @@
     "tabs": {
       "commands": "Команды",
       "workflows": "Сценарии",
-    "schedules": "Планировщик",
+      "schedules": "Планировщик",
       "miniapps": "Мини-приложения"
     },
     "new": "Новый сценарий",
