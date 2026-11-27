@@ -1,7 +1,7 @@
 import { ArtifactContext, sliderDecimals, sliderPosition } from "./shared";
 import type { MiniAppWidget as WidgetSpec } from "../../../types";
 import { resolveArtifactValues } from "../../../utils/resolveArtifactValues";
-import type { ReactElement } from "react";
+import type { CSSProperties, ReactElement } from "react";
 
 export interface SliderWidgetProps extends ArtifactContext {
   widget: Extract<WidgetSpec, { kind: "slider" }>;
@@ -15,7 +15,12 @@ export function SliderWidget({
   artifactNames,
   valuesMap,
 }: SliderWidgetProps): ReactElement {
-  const stored = artifactValues[widget.targetArtifact];
+  // Storage key: projection mode writes/reads the target artifact; self
+  // mode (the default) keys the runner's value map by the slider's own name.
+  const projectionTarget = widget.targetArtifact ?? "";
+  const storageKey =
+    projectionTarget.trim() !== "" ? projectionTarget : widget.name;
+  const stored = artifactValues[storageKey];
   const position = sliderPosition(stored, widget.min, widget.max);
   const decimals = sliderDecimals(widget.step);
   const resolvedLabel = resolveArtifactValues(
@@ -23,6 +28,11 @@ export function SliderWidget({
     valuesMap,
     artifactNames,
   );
+  // Per-widget accent (track/thumb tint via `accent-color`). The slider
+  // stays a NATIVE range input — the colour is the only dynamic style, the
+  // same case the styling canon permits. Undefined = platform default.
+  const accentStyle: CSSProperties | undefined =
+    widget.accent === undefined ? undefined : { accentColor: widget.accent };
   return (
     <div className="miniapp-widget__slider">
       <span className="miniapp-widget__label">{resolvedLabel}</span>
@@ -34,9 +44,10 @@ export function SliderWidget({
           max={widget.max}
           step={widget.step}
           value={position}
+          style={accentStyle}
           aria-label={resolvedLabel}
           onChange={(event) => {
-            onArtifactChange(widget.targetArtifact, event.target.value);
+            onArtifactChange(storageKey, event.target.value);
           }}
         />
         <span className="miniapp-widget__slider-value">

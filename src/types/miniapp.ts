@@ -211,6 +211,9 @@ export type MiniAppWidget =
       label: string;
       value: string;
       variant: "path" | "text" | "secret";
+      // Placeholder shown in the empty input. Empty/undefined — the localized
+      // default («Введите значение» / "Enter value") from the renderer.
+      placeholder?: string;
       // Persist this artifact's runtime value back to the mini-app's SQLite
       // record so it survives an app restart. Default `false`/`undefined`.
       // MUST NEVER be `true` on a `secret` variant — enforced by editor
@@ -234,22 +237,34 @@ export type MiniAppWidget =
       kind: "slider";
       layout: WidgetLayout;
       label: string;
-      // Имя артефакта-приёмника: значение слайдера пишется через
-      // `onArtifactChange(targetArtifact, ...)` тем же каналом, что и
-      // интерактивные артефакты.
-      targetArtifact: string;
+      // Собственное имя переменной слайдера: по умолчанию значение хранится
+      // САМ слайдер (runtime-карта значений под этим именем), и на него можно
+      // ссылаться как ${name} из других виджетов и команд.
+      name: string;
+      // ОПЦИОНАЛЬНАЯ проекция: непустое имя артефакта-приёмника. Тогда
+      // значение пишется в артефакт (`onArtifactChange(targetArtifact, ...)`)
+      // вместо собственного хранения. Пусто/undefined — собственное хранение.
+      targetArtifact?: string;
       min: number;
       max: number;
       step: number;
       // Подпись единицы рядом со значением («%», «GiB»). Опционально.
       unit?: string;
+      // Акцентный цвет дорожки/бегунка (accent-color). Токен вида
+      // var(--color-...) или hex; undefined — платформенный дефолт.
+      accent?: string;
     }
   | {
       id: string;
       kind: "select";
       layout: WidgetLayout;
       label: string;
-      targetArtifact: string;
+      // Собственное имя переменной: по умолчанию значение хранит сам виджет
+      // и доступно другим как ${name}.
+      name: string;
+      // Опциональная проекция в артефакт (см. слайдер): непусто — значение
+      // пишется в этот артефакт вместо собственного хранения.
+      targetArtifact?: string;
       options: MiniAppOption[];
     }
   | {
@@ -257,7 +272,9 @@ export type MiniAppWidget =
       kind: "checklist";
       layout: WidgetLayout;
       label: string;
-      targetArtifact: string;
+      // Как у select: собственное имя + опциональная проекция в артефакт.
+      name: string;
+      targetArtifact?: string;
       options: MiniAppOption[];
     }
   | {

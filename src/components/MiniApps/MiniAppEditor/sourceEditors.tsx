@@ -8,6 +8,7 @@ import { MiniAppValidationIssue, findIssue } from "../../../utils/validateMiniAp
 import { DropdownOption } from "../../Dropdown";
 import { InfoIcon, RunIcon, SpinnerIcon, StatusCheckIcon, StatusCrossIcon } from "../../icons";
 import { ToggleSwitch } from "../../ToggleSwitch";
+import { NumberStepper } from "../../NumberStepper";
 import { ArtifactRefInput } from "../ArtifactRefInput";
 import { HTTP_METHOD_OPTIONS, SHELL_OPTIONS, envToText, textToEnv } from "./constants";
 import { FieldHint } from "./fields";
@@ -62,19 +63,14 @@ export function StatusConfigFields({
         <span className="form-field__label">
           {t("miniapps.editor.intervalMs")}
         </span>
-        <input
-          className="input"
-          type="number"
+        <NumberStepper
           min={1000}
           step={500}
           value={intervalMs}
-          aria-label={t("miniapps.editor.intervalMs")}
-          onChange={(e) => {
-            const parsed = Number.parseInt(e.target.value, 10);
-            onIntervalMs(
-              Number.isFinite(parsed) ? Math.max(1000, parsed) : 1000,
-            );
-          }}
+          ariaLabel={t("miniapps.editor.intervalMs")}
+          incrementLabel={t("common.increment")}
+          decrementLabel={t("common.decrement")}
+          onChange={onIntervalMs}
         />
         <p className="form-hint">{t("miniapps.editor.intervalMsHint")}</p>
       </div>

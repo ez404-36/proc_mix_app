@@ -432,11 +432,18 @@ pub enum MiniAppWidgetRecord {
         id: String,
         layout: WidgetLayoutRecord,
         label: String,
-        /// Name of the panel artifact this widget writes its value into.
-        /// Validated at authoring time (`validateMiniApp.ts`) and mirrored
-        /// at decode time by the editor-side contract — the storage layer
-        /// keeps the raw name without resolving it.
-        target_artifact: String,
+        /// The slider's OWN variable name: by default the slider stores its
+        /// value itself (keyed by this name in the runner's value map) and is
+        /// referenceable as `${name}`. Empty on legacy records that never
+        /// named the slider.
+        #[serde(default)]
+        name: String,
+        /// OPTIONAL projection target: when set, the value is written into
+        /// that panel artifact instead of the slider's own storage. Older
+        /// records always carried it (required at the time), so decode keeps
+        /// accepting it; new records omit it when empty.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_artifact: Option<String>,
         min: f64,
         max: f64,
         step: f64,
@@ -448,7 +455,12 @@ pub enum MiniAppWidgetRecord {
         id: String,
         layout: WidgetLayoutRecord,
         label: String,
-        target_artifact: String,
+        /// Own variable name (self-storage default), see `Slider::name`.
+        #[serde(default)]
+        name: String,
+        /// OPTIONAL projection target, see `Slider::target_artifact`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_artifact: Option<String>,
         options: Vec<MiniAppOptionRecord>,
     },
     #[serde(rename_all = "camelCase")]
@@ -456,7 +468,12 @@ pub enum MiniAppWidgetRecord {
         id: String,
         layout: WidgetLayoutRecord,
         label: String,
-        target_artifact: String,
+        /// Own variable name (self-storage default), see `Slider::name`.
+        #[serde(default)]
+        name: String,
+        /// OPTIONAL projection target, see `Slider::target_artifact`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_artifact: Option<String>,
         options: Vec<MiniAppOptionRecord>,
     },
     #[serde(rename_all = "camelCase")]

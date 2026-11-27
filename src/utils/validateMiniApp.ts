@@ -58,6 +58,10 @@ export const FIELD_TEXT_CONTENT = "textContent";
 export const FIELD_TEXT_FONT_SIZE = "textFontSize";
 /** Field path for a value widget's `targetArtifact`. */
 export const FIELD_TARGET_ARTIFACT = "targetArtifact";
+/** Field path for a slider widget's own variable `name`. */
+export const FIELD_SLIDER_NAME = "sliderName";
+/** Field path for a select/checklist widget's own variable `name`. */
+export const FIELD_VALUE_NAME = "valueName";
 /** Field path for a slider widget's `min`. */
 export const FIELD_SLIDER_MIN = "sliderMin";
 /** Field path for a slider widget's `max`. */
@@ -587,6 +591,44 @@ function validateTargetArtifact(
 }
 
 /**
+ * Validate a self-storing value widget's own `name` (slider / select /
+ * checklist in self-storage mode): same identifier grammar and uniqueness
+ * contract as an artifact name. `selfNameCounts` counts self-storing widgets
+ * across ALL three kinds, so a select and a slider colliding is flagged too.
+ */
+function validateValueWidgetName(
+  issues: MiniAppValidationIssue[],
+  name: string,
+  widgetId: string,
+  field: string,
+  artifactNames: ReadonlySet<string>,
+  selfNameCounts: ReadonlyMap<string, number>,
+): void {
+  if (name.trim() === "") {
+    issues.push({
+      widgetId,
+      field,
+      messageKey: "miniapps.editor.validation.artifactNameRequired",
+    });
+  } else if (!ARTIFACT_NAME_PATTERN.test(name)) {
+    issues.push({
+      widgetId,
+      field,
+      messageKey: "miniapps.editor.artifactNameInvalid",
+    });
+  } else if (
+    artifactNames.has(name) ||
+    (selfNameCounts.get(name) ?? 0) > 1
+  ) {
+    issues.push({
+      widgetId,
+      field,
+      messageKey: "miniapps.editor.validation.valueNameDuplicate",
+    });
+  }
+}
+
+/**
  * Validate the shared option list of a select/checklist widget: at least one
  * option, every option's `label` non-empty (it is what the user sees), and
  * the list bounded by {@link WIDGET_OPTIONS_MAX}. An empty `value` is legal —
@@ -809,7 +851,25 @@ export function validateMiniApp(draft: MiniApp): MiniAppValidationIssue[] {
     });
   }
 
-  const artifactNames = collectValidArtifactNames(draft.widgets);
+  // ARTIFACTS only: the set a `targetArtifact` projection must name.
+  const artifactOnlyNames = collectValidArtifactNames(draft.widgets);
+
+  // Referenceable `${name}` set: artifacts PLUS self-storing value widgets
+  // (slider / select / checklist without a projection target store their
+  // value under their own `name` and resolve `${name}` exactly like an
+  // artifact).
+  const artifactNames = new Set(artifactOnlyNames);
+  for (const w of draft.widgets) {
+    if (
+      (w.kind === "slider" ||
+        w.kind === "select" ||
+        w.kind === "checklist") &&
+      (w.targetArtifact ?? "").trim() === "" &&
+      ARTIFACT_NAME_PATTERN.test(w.name)
+    ) {
+      artifactNames.add(w.name);
+    }
+  }
 
   // Names claimed by MORE than one artifact. Both (all) occurrences are
   // reported so the user can see which rows collide — the runner keeps only
@@ -818,6 +878,17 @@ export function validateMiniApp(draft: MiniApp): MiniAppValidationIssue[] {
   for (const w of draft.widgets) {
     if (w.kind !== "artifact") continue;
     nameCounts.set(w.name, (nameCounts.get(w.name) ?? 0) + 1);
+  }
+  // Self-storing value-widget names: two widgets (or a widget and an
+  // sharing a name collide in the runner's single value map — the editor
+  // must surface that instead of letting one value silently shadow the other.
+  const sliderNameCounts = new Map<string, number>();
+  for (const w of draft.widgets) {
+    if (w.kind !== "slider" && w.kind !== "select" && w.kind !== "checklist") {
+      continue;
+    }
+    if ((w.targetArtifact ?? "").trim() !== "") continue;
+    sliderNameCounts.set(w.name, (sliderNameCounts.get(w.name) ?? 0) + 1);
   }
 
   for (const widget of draft.widgets) {
@@ -976,12 +1047,26 @@ export function validateMiniApp(draft: MiniApp): MiniAppValidationIssue[] {
         break;
       }
       case "slider": {
-        validateTargetArtifact(
-          issues,
-          widget.targetArtifact,
-          widget.id,
-          artifactNames,
-        );
+        if ((widget.targetArtifact ?? "").trim() === "") {
+          // Self-storage mode: the slider's own `name` is the variable.
+          validateValueWidgetName(
+            issues,
+            widget.name,
+            widget.id,
+            FIELD_SLIDER_NAME,
+            artifactOnlyNames,
+            sliderNameCounts,
+          );
+        } else if (widget.targetArtifact !== undefined) {
+          // Projection mode: unchanged contract — the target must be an
+          // artifact widget on the same panel.
+          validateTargetArtifact(
+            issues,
+            widget.targetArtifact,
+            widget.id,
+            artifactOnlyNames,
+          );
+        }
         validateSliderRange(
           issues,
           widget.min,
@@ -993,12 +1078,27 @@ export function validateMiniApp(draft: MiniApp): MiniAppValidationIssue[] {
       }
       case "select":
       case "checklist": {
-        validateTargetArtifact(
-          issues,
-          widget.targetArtifact,
-          widget.id,
-          artifactNames,
-        );
+        if ((widget.targetArtifact ?? "").trim() === "") {
+          // Self-storage mode (the default): the widget's own `name` is the
+          // variable. See the slider case for the shared contract.
+          validateValueWidgetName(
+            issues,
+            widget.name,
+            widget.id,
+            FIELD_VALUE_NAME,
+            artifactOnlyNames,
+            sliderNameCounts,
+          );
+        } else if (widget.targetArtifact !== undefined) {
+          // Projection mode: unchanged contract — the target must be an
+          // artifact widget on the same panel.
+          validateTargetArtifact(
+            issues,
+            widget.targetArtifact,
+            widget.id,
+            artifactOnlyNames,
+          );
+        }
         validateOptions(issues, widget.options, widget.id);
         break;
       }

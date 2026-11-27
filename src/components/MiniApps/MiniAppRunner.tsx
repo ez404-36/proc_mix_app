@@ -252,11 +252,23 @@ export function MiniAppRunner({
   );
   const artifactNames = useMemo(() => {
     const names = new Set<string>();
-    for (const w of artifactWidgets) {
+    for (const w of miniapp?.widgets ?? []) {
       if (w.kind === "artifact" && w.name !== "") names.add(w.name);
+      // A self-storing value widget (slider / select / checklist, no
+      // projection target) is referenceable under its own name — same
+      // display + execution channel as an artifact.
+      if (
+        (w.kind === "slider" ||
+          w.kind === "select" ||
+          w.kind === "checklist") &&
+        (w.targetArtifact ?? "").trim() === "" &&
+        w.name !== ""
+      ) {
+        names.add(w.name);
+      }
     }
     return names;
-  }, [artifactWidgets]);
+  }, [miniapp]);
 
   // Names of artifacts eligible for debounced write-back to SQLite:
   // `persist === true` AND `variant !== "secret"`. The variant re-check is
@@ -285,9 +297,12 @@ export function MiniAppRunner({
   // Artifact → `VariableSpec` sources, threaded into every widget so each
   // action synthesizes a spec per artifact (missing-value fallback + secret
   // redaction). See `utils/miniappInlineCommand`.
+  // The FULL widget list is passed: self-storing sliders synthesize a spec
+  // for their own name the same way artifacts do (an empty default — the
+  // runtime value itself is seeded at init below).
   const artifactSpecs = useMemo(
-    () => collectArtifactSpecSources(artifactWidgets),
-    [artifactWidgets],
+    () => collectArtifactSpecSources(miniapp?.widgets ?? []),
+    [miniapp],
   );
 
   // Duplicate artifact names collapse into a SINGLE entry in `artifactValues`
@@ -325,11 +340,44 @@ export function MiniAppRunner({
   const [artifactValues, setArtifactValues] = useState<Record<string, string>>(
     {},
   );
-  const artifactWidgetsKey = artifactWidgets.map((w) => w.id).join("|");
+  // Stable signature of the VALUE-bearing widget set (artifacts + sliders +
+  // selects + checklists):
+  // adding/removing either re-seeds the value map.
+  const artifactWidgetsKey = (miniapp?.widgets ?? [])
+    .filter(
+      (w) =>
+        w.kind === "artifact" ||
+        w.kind === "slider" ||
+        w.kind === "select" ||
+        w.kind === "checklist",
+    )
+    .map((w) => w.id)
+    .join("|");
   useEffect(() => {
     const init: Record<string, string> = {};
     for (const w of artifactWidgets) {
       if (w.kind === "artifact" && w.name !== "") init[w.name] = w.value;
+    }
+    // Self-storing sliders seed their variable with the slider's default
+    // position (max, i.e. "100%") so `${name}` carries a usable number
+    // before the first drag; the display-side fallback matches. A select or
+    // checklist starts UNSET (empty string = no choice made), exactly like
+    // an unset artifact input — an empty value is a valid state there.
+    for (const w of miniapp?.widgets ?? []) {
+      if (
+        w.kind === "slider" &&
+        (w.targetArtifact ?? "").trim() === "" &&
+        w.name !== ""
+      ) {
+        init[w.name] = String(w.max);
+      }
+      if (
+        (w.kind === "select" || w.kind === "checklist") &&
+        (w.targetArtifact ?? "").trim() === "" &&
+        w.name !== ""
+      ) {
+        init[w.name] = "";
+      }
     }
     setArtifactValues(init);
     // `artifactWidgetsKey` is a stable signature of the widget set; the

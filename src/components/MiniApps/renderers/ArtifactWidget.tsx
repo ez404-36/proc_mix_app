@@ -55,6 +55,11 @@ export function ArtifactWidget({
     valuesMap,
     artifactNames,
   );
+  // Per-widget placeholder with the localized default when unset/blank.
+  const placeholder =
+    widget.placeholder !== undefined && widget.placeholder.trim() !== ""
+      ? widget.placeholder
+      : t("miniapps.runner.artifact.enterValue");
 
   const handleInputChange = (event: ChangeEvent<HTMLInputElement>): void => {
     onArtifactChange(widget.name, event.target.value);
@@ -116,7 +121,7 @@ export function ArtifactWidget({
             className="input miniapp-widget__path-input"
             value={value}
             onChange={handleInputChange}
-            placeholder={t("miniapps.runner.artifact.enterValue")}
+            placeholder={placeholder}
             aria-label={resolvedLabel}
           />
           <button
@@ -156,7 +161,7 @@ export function ArtifactWidget({
             className="input miniapp-widget__secret-input"
             value={value}
             onChange={handleInputChange}
-            placeholder={t("miniapps.runner.artifact.enterValue")}
+            placeholder={placeholder}
             aria-label={resolvedLabel}
             autoComplete="off"
             spellCheck={false}
@@ -189,7 +194,7 @@ export function ArtifactWidget({
         className="input miniapp-widget__text-input"
         value={value}
         onChange={handleInputChange}
-        placeholder={t("miniapps.runner.artifact.enterValue")}
+        placeholder={placeholder}
         aria-label={resolvedLabel}
       />
     </div>

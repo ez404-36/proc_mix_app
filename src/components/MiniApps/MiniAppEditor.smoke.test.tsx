@@ -191,6 +191,40 @@ describe("MiniAppEditor — palette", () => {
   });
 });
 
+describe("MiniAppEditor — widget deletion", () => {
+  function clickCanvasDelete(): void {
+    const del = document.querySelector(".ma-canvas-widget__delete");
+    if (del === null) throw new Error("delete button not rendered");
+    act(() => {
+      fireEvent.click(del);
+    });
+  }
+
+  it("removes a PRISTINE widget immediately — no confirm dialog", () => {
+    render(<MiniAppEditor />);
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: /Button/ }));
+    });
+    expect(document.querySelectorAll(".ma-canvas-widget").length).toBe(1);
+
+    clickCanvasDelete();
+
+    expect(document.querySelectorAll(".ma-canvas-widget").length).toBe(0);
+    expect(screen.queryByText("Delete widget?")).toBeNull();
+  });
+
+  it("still confirms deleting a CONFIGURED widget", () => {
+    resetStores(makeMiniApp([artifactWidget()]));
+    render(<MiniAppEditor />);
+    selectFirstWidget();
+
+    clickCanvasDelete();
+
+    expect(screen.getByText("Delete widget?")).toBeTruthy();
+    expect(document.querySelectorAll(".ma-canvas-widget").length).toBe(1);
+  });
+});
+
 describe("MiniAppEditor — canvas previews", () => {
   it("renders the REAL widget for a button, not a generic glyph box", () => {
     resetStores(makeMiniApp([buttonWidget({ label: "Connect" })]));
@@ -305,7 +339,7 @@ describe("MiniAppEditor — duplicate & delete", () => {
       selectFirstWidget();
     });
     act(() => {
-      fireEvent.click(screen.getByRole("button", { name: "Duplicate widget" }));
+      fireEvent.click(screen.getByRole("button", { name: "Duplicate" }));
     });
 
     expect(document.querySelectorAll(".ma-canvas-widget")).toHaveLength(2);
@@ -329,7 +363,7 @@ describe("MiniAppEditor — duplicate & delete", () => {
 });
 
 describe("MiniAppEditor — properties sections", () => {
-  it("groups a toggle's controls and collapses Layout by default", () => {
+  it("shows Content / Layout as a tab pair with Content active by default", () => {
     resetStores(makeMiniApp([toggleWidget()]));
     render(<MiniAppEditor />);
 
@@ -337,17 +371,24 @@ describe("MiniAppEditor — properties sections", () => {
       selectFirstWidget();
     });
 
-    const layout = screen.getByRole("button", { name: /Layout/ });
-    expect(layout.getAttribute("aria-expanded")).toBe("false");
+    const layout = screen.getByRole("tab", { name: /Layout/ });
+    expect(layout.getAttribute("aria-selected")).toBe("false");
 
-    const content = screen.getByRole("button", { name: /Content/ });
-    expect(content.getAttribute("aria-expanded")).toBe("true");
+    const content = screen.getByRole("tab", { name: /Content/ });
+    expect(content.getAttribute("aria-selected")).toBe("true");
+    // The Content tab's fields are visible (the toggle's label field).
+    expect(screen.getAllByLabelText("Label").length).toBeGreaterThan(0);
+    expect(screen.queryByLabelText("X")).toBeNull();
 
     act(() => {
-      fireEvent.click(layout);
+      fireEvent.click(screen.getByRole("tab", { name: /Layout/ }));
     });
-    expect(layout.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("tab", { name: /Layout/ }).getAttribute("aria-selected")).toBe("true");
+    // Layout fields replace the content fields.
     expect(screen.getByLabelText("X")).toBeTruthy();
+    // The toggle keeps its Status / Mapping groups below the tabs; only the
+    // Content block is replaced, so assert the layout panel shows X and the
+    // content heading's Label inputs dropped to the overlay-only minimum.
   });
 
   it("does not offer Status / Mapping sections for a button widget", () => {
@@ -464,10 +505,10 @@ describe("MiniAppEditor — button widget style", () => {
       selectFirstWidget();
     });
 
-    // Content is expanded by default; scope inside it so the "Style" group
-    // label doesn't collide with any other section.
-    const content = screen.getByRole("button", { name: /^Content$/ });
-    expect(content.getAttribute("aria-expanded")).toBe("true");
+    // Content is the active tab by default; its panel hosts the widget's
+    // form (colour + style groups live inside it).
+    const content = screen.getByRole("tab", { name: /^Content$/ });
+    expect(content.getAttribute("aria-selected")).toBe("true");
 
     expect(screen.getByRole("group", { name: "Color" })).toBeTruthy();
     expect(screen.getByRole("group", { name: "Style" })).toBeTruthy();
@@ -532,9 +573,11 @@ describe("MiniAppEditor — toggle widget style", () => {
     });
 
     // The Mapping section's rule colour picker ALSO renders a "Color" group,
-    // so scope to Content's own collapsible body to avoid ambiguity.
-    const contentToggle = screen.getByRole("button", { name: /^Content$/ });
-    const contentBody = contentToggle.parentElement as HTMLElement;
+    // so scope to the Content tab panel to avoid ambiguity.
+    const contentTab = screen.getByRole("tab", { name: /^Content$/ });
+    const contentBody = document.getElementById(
+      contentTab.getAttribute("aria-controls") ?? "",
+    ) as HTMLElement;
 
     const swatches = within(contentBody).getByRole("group", { name: "Color" });
     const variantGroup = within(contentBody).getByRole("group", { name: "Style" });

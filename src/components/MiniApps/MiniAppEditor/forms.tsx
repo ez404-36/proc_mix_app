@@ -3,13 +3,13 @@ import { Dropdown } from "../../Dropdown";
 import { ReactElement, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { MiniAppWidget, TextStyle } from "../../../types";
-import { FIELD_ARTIFACT_NAME, FIELD_ARTIFACT_PERSIST, FIELD_ARTIFACT_VALUE, FIELD_COLUMNS, FIELD_CONFIRM, FIELD_GAUGE_MAX, FIELD_GAUGE_MIN, FIELD_HISTORY_DEPTH, FIELD_LABEL, FIELD_MAX_LINES, FIELD_OPTIONS, FIELD_ROW_ACTIONS, FIELD_SLIDER_MAX, FIELD_SLIDER_MIN, FIELD_SLIDER_STEP, FIELD_TARGET_ARTIFACT, FIELD_TEXT_CONTENT, FIELD_URL, LOG_MAX_LINES_MAX, LOG_MAX_LINES_MIN, MiniAppValidationIssue, TABLE_ROW_ACTIONS_MAX, findIssue } from "../../../utils/validateMiniApp";
+import { FIELD_ARTIFACT_PERSIST, FIELD_ARTIFACT_VALUE, FIELD_COLUMNS, FIELD_CONFIRM, FIELD_GAUGE_MAX, FIELD_GAUGE_MIN, FIELD_HISTORY_DEPTH, FIELD_LABEL, FIELD_MAX_LINES, FIELD_OPTIONS, FIELD_ROW_ACTIONS, FIELD_SLIDER_MAX, FIELD_SLIDER_MIN, FIELD_SLIDER_STEP, FIELD_TARGET_ARTIFACT, FIELD_TEXT_CONTENT, FIELD_URL, LOG_MAX_LINES_MAX, LOG_MAX_LINES_MIN, MiniAppValidationIssue, TABLE_ROW_ACTIONS_MAX, findIssue } from "../../../utils/validateMiniApp";
 import { DropdownOption } from "../../Dropdown";
 import { CheckIcon, FileIcon, PlusIcon, RunIcon, StatusCheckIcon, TrashIcon } from "../../icons";
 import { ToggleSwitch } from "../../ToggleSwitch";
 import { ArtifactRefInput } from "../ArtifactRefInput";
 import { IconPicker } from "../IconPicker";
-import { TextColorPicker } from "./colorPickers";
+import { ButtonColorPicker, TextColorPicker } from "./colorPickers";
 import { DEFAULT_INTERVAL_MS, LinkFormProps, LogViewerFormProps } from "./constants";
 import { AlignSelector, FieldHint, LabelField, NumberField, TargetArtifactField, WidgetStyleFields } from "./fields";
 import { MappingEditor, NotifyEditor } from "./mappingNotify";
@@ -618,7 +618,6 @@ export function ArtifactWidgetForm({
   ) => void;
 }): ReactElement | null {
   const { t } = useTranslation();
-  const nameIssue = findIssue(issues, widget.id, FIELD_ARTIFACT_NAME);
   const valueIssue = findIssue(issues, widget.id, FIELD_ARTIFACT_VALUE);
   const persistIssue = findIssue(issues, widget.id, FIELD_ARTIFACT_PERSIST);
   const isSecret = widget.variant === "secret";
@@ -626,32 +625,8 @@ export function ArtifactWidgetForm({
   if (section !== "content") return null;
   return (
     <>
-      <div className="form-field">
-        <span className="form-field__label">
-          {t("miniapps.editor.artifactName")}
-        </span>
-        <input
-          className={`input${nameIssue !== undefined ? " input--error" : ""}`}
-          type="text"
-          value={widget.name}
-          aria-label={t("miniapps.editor.artifactName")}
-          aria-required="true"
-          aria-invalid={nameIssue !== undefined}
-          onChange={(e) => {
-            const name = e.target.value;
-            onChange(
-              (w) => (w.kind === "artifact" ? { ...w, name } : w),
-              `artifactName:${widget.id}`,
-            );
-          }}
-        />
-        {/* The hint that EXPLAINS the field is shown even while it is empty —
-            that is exactly when the user needs it. */}
-        <FieldHint
-          issue={nameIssue}
-          hint={t("miniapps.editor.artifactNameHint")}
-        />
-      </div>
+      {/* The widget's own `name` lives in the shared properties header
+          (see `PropertiesPanel`) — it is panel-level identity, not content. */}
       {/* `label` vs `name` is the single most confusing pair in the feature,
           so the label field carries its own disambiguating hint here. */}
       <LabelField
@@ -685,6 +660,28 @@ export function ArtifactWidgetForm({
         <FieldHint
           issue={valueIssue}
           hint={t("miniapps.editor.artifactValueHint")}
+        />
+      </div>
+      <div className="form-field">
+        <span className="form-field__label">
+          {t("miniapps.editor.artifactPlaceholder")}
+        </span>
+        <input
+          className="input"
+          type="text"
+          value={widget.placeholder ?? ""}
+          aria-label={t("miniapps.editor.artifactPlaceholder")}
+          onChange={(e) => {
+            const placeholder = e.target.value;
+            onChange(
+              (w) => (w.kind === "artifact" ? { ...w, placeholder } : w),
+              `artifactPlaceholder:${widget.id}`,
+            );
+          }}
+        />
+        <FieldHint
+          issue={undefined}
+          hint={t("miniapps.editor.artifactPlaceholderHint")}
         />
       </div>
       {/* A `<div>`, not a `<label>`: `Dropdown` renders a `<button
@@ -771,12 +768,16 @@ export function SliderWidgetForm({
       />
       <TargetArtifactField
         widgetId={widget.id}
-        value={widget.targetArtifact}
+        value={widget.targetArtifact ?? ""}
         artifactNames={artifactNames}
         issue={findIssue(issues, widget.id, FIELD_TARGET_ARTIFACT)}
+        optional
         onChange={(targetArtifact) =>
           onChange(
-            (w) => (w.kind === "slider" ? { ...w, targetArtifact } : w),
+            (w) =>
+              w.kind === "slider"
+                ? { ...w, targetArtifact: targetArtifact || undefined }
+                : w,
             `targetArtifact:${widget.id}`,
           )
         }
@@ -835,6 +836,20 @@ export function SliderWidgetForm({
                   ? { ...w, unit: e.target.value || undefined }
                   : w,
               `sliderUnit:${widget.id}`,
+            )
+          }
+        />
+      </div>
+      <div className="form-field">
+        <span className="form-field__label">
+          {t("miniapps.editor.widgetColor")}
+        </span>
+        <ButtonColorPicker
+          value={widget.accent}
+          onChange={(accent) =>
+            onChange(
+              (w) => (w.kind === "slider" ? { ...w, accent } : w),
+              `sliderAccent:${widget.id}`,
             )
           }
         />
@@ -938,14 +953,15 @@ export function ChoiceWidgetForm({
       />
       <TargetArtifactField
         widgetId={widget.id}
-        value={widget.targetArtifact}
+        value={widget.targetArtifact ?? ""}
         artifactNames={artifactNames}
         issue={findIssue(issues, widget.id, FIELD_TARGET_ARTIFACT)}
+        optional
         onChange={(targetArtifact) =>
           onChange(
             (w) =>
               w.kind === "select" || w.kind === "checklist"
-                ? { ...w, targetArtifact }
+                ? { ...w, targetArtifact: targetArtifact || undefined }
                 : w,
             `targetArtifact:${widget.id}`,
           )
@@ -1054,37 +1070,22 @@ export function NumericWidgetForm({
   const { t } = useTranslation();
   if (section === "content") {
     return (
-      <LabelField
-        widgetId={widget.id}
-        value={widget.label}
-        artifactNames={artifactNames}
-        issue={findIssue(issues, widget.id, FIELD_LABEL)}
-        onChange={(label) =>
-          onChange(
-            (w) =>
-              w.kind === "gauge" || w.kind === "sparkline" ? { ...w, label } : w,
-            `label:${widget.id}`,
-          )
-        }
-      />
-    );
-  }
-
-  if (section === "mapping") {
-    return (
       <>
-        <MappingEditor
-          mapping={widget.mapping}
-          issues={issues}
+        <LabelField
           widgetId={widget.id}
-          onChange={(mapping, historyKey) =>
+          value={widget.label}
+          artifactNames={artifactNames}
+          issue={findIssue(issues, widget.id, FIELD_LABEL)}
+          onChange={(label) =>
             onChange(
               (w) =>
-                w.kind === "gauge" || w.kind === "sparkline" ? { ...w, mapping } : w,
-              historyKey,
+                w.kind === "gauge" || w.kind === "sparkline" ? { ...w, label } : w,
+              `label:${widget.id}`,
             )
           }
         />
+        {/* Scale / depth / unit are DISPLAY properties — they belong to the
+            Content tab, not to the Mapping section. */}
         {widget.kind === "gauge" ? (
           <>
             <div className="ma-editor__row">
@@ -1157,6 +1158,23 @@ export function NumericWidgetForm({
     );
   }
 
+  if (section === "mapping") {
+    return (
+      <MappingEditor
+        mapping={widget.mapping}
+        issues={issues}
+        widgetId={widget.id}
+        onChange={(mapping, historyKey) =>
+          onChange(
+            (w) =>
+              w.kind === "gauge" || w.kind === "sparkline" ? { ...w, mapping } : w,
+            historyKey,
+          )
+        }
+      />
+    );
+  }
+
   // section === "status"
   return (
     <StatusConfigFields
@@ -1221,20 +1239,6 @@ export function TableWidgetForm({
 }: TableWidgetFormProps): ReactElement | null {
   const { t } = useTranslation();
   if (section === "content") {
-    return (
-      <LabelField
-        widgetId={widget.id}
-        value={widget.label}
-        artifactNames={artifactNames}
-        issue={findIssue(issues, widget.id, FIELD_LABEL)}
-        onChange={(label) =>
-          onChange((w) => (w.kind === "table" ? { ...w, label } : w), `label:${widget.id}`)
-        }
-      />
-    );
-  }
-
-  if (section === "mapping") {
     // Per-row invalid sets, keyed off the issues' 1-based `index` params —
     // the same mechanism ChoiceWidgetForm uses for its option rows.
     const invalidColumnRows = (field: string): Set<number> => {
@@ -1346,219 +1350,234 @@ export function TableWidgetForm({
 
     return (
       <>
-        <div className="form-field">
-          <span className="form-field__label">
-            {t("miniapps.editor.table.delimiter")}
-          </span>
-          <input
-            className="input"
-            type="text"
-            value={widget.delimiter ?? ""}
-            aria-label={t("miniapps.editor.table.delimiter")}
-            onChange={(e) =>
-              onChange(
-                (w) =>
-                  w.kind === "table"
-                    ? { ...w, delimiter: e.target.value || undefined }
-                    : w,
-                `delimiter:${widget.id}`,
-              )
-            }
-          />
-          <p className="form-hint">{t("miniapps.editor.table.delimiterHint")}</p>
-        </div>
+        <LabelField
+          widgetId={widget.id}
+          value={widget.label}
+          artifactNames={artifactNames}
+          issue={findIssue(issues, widget.id, FIELD_LABEL)}
+          onChange={(label) =>
+            onChange((w) => (w.kind === "table" ? { ...w, label } : w), `label:${widget.id}`)
+          }
+        />
+        {/* Delimiter, columns and row actions are DISPLAY configuration —
+            they live in the Content tab; a table has no StatusMapping, so
+            the Mapping section renders nothing for it. */}
+      <div className="form-field">
+        <span className="form-field__label">
+          {t("miniapps.editor.table.delimiter")}
+        </span>
+        <input
+          className="input"
+          type="text"
+          value={widget.delimiter ?? ""}
+          aria-label={t("miniapps.editor.table.delimiter")}
+          onChange={(e) =>
+            onChange(
+              (w) =>
+                w.kind === "table"
+                  ? { ...w, delimiter: e.target.value || undefined }
+                  : w,
+              `delimiter:${widget.id}`,
+            )
+          }
+        />
+        <p className="form-hint">{t("miniapps.editor.table.delimiterHint")}</p>
+      </div>
 
-        <div className="ma-editor__rules">
-          <span className="form-field__label">
-            {t("miniapps.editor.table.columns")}
-          </span>
-          <p className="form-hint">{t("miniapps.editor.table.columnsHint")}</p>
-          {findIssue(issues, widget.id, FIELD_COLUMNS) !== undefined ? (
-            <p className="form-hint ma-editor__field-error">
-              {t("miniapps.editor.validation.columnsRequired")}
-            </p>
-          ) : null}
-          {widget.columns.map((column, index) => {
-            const nameInvalid = invalidNameRows.has(index);
-            const indexInvalid = invalidIndexRows.has(index);
-            return (
-              <div className="ma-editor__rule-row" key={index}>
-                <div className="ma-editor__rule">
-                  <input
-                    className={`input${nameInvalid ? " input--error" : ""}`}
-                    type="text"
-                    value={column.name}
-                    aria-invalid={nameInvalid}
-                    placeholder={t("miniapps.editor.table.columnNamePlaceholder")}
-                    aria-label={t("miniapps.editor.table.columnName")}
-                    onChange={(e) =>
-                      updateColumn(
-                        index,
-                        { name: e.target.value },
-                        `columnName:${widget.id}:${index}`,
-                      )
-                    }
-                  />
-                  <input
-                    className={`input${indexInvalid ? " input--error" : ""}`}
-                    type="number"
-                    min={0}
-                    value={column.index}
-                    aria-invalid={indexInvalid}
-                    aria-label={t("miniapps.editor.table.columnIndex")}
-                    onChange={(e) => {
-                      const parsed = Number.parseInt(e.target.value, 10);
-                      updateColumn(
-                        index,
-                        { index: Number.isFinite(parsed) ? Math.max(0, parsed) : 0 },
-                        `columnIndex:${widget.id}:${index}`,
-                      );
-                    }}
-                  />
-                  <input
-                    className="input"
-                    type="text"
-                    value={column.title ?? ""}
-                    placeholder={t("miniapps.editor.table.columnTitlePlaceholder")}
-                    aria-label={t("miniapps.editor.table.columnTitle")}
-                    onChange={(e) =>
-                      updateColumn(
-                        index,
-                      // Empty title clears back to undefined — the renderer
-                      // then falls back to the column `name` as the header.
-                      { title: e.target.value || undefined },
-                        `columnTitle:${widget.id}:${index}`,
-                      )
-                    }
-                  />
-                  <button
-                    type="button"
-                    className="btn btn--danger btn--icon"
-                    onClick={() => removeColumn(index)}
-                    aria-label={t("miniapps.editor.table.removeColumn")}
-                    title={t("miniapps.editor.table.removeColumn")}
-                  >
-                    <TrashIcon />
-                  </button>
-                </div>
-                {nameInvalid || indexInvalid ? (
-                  <p className="form-hint ma-editor__field-error">
-                    {nameInvalid
-                      ? t(
-                          column.name.trim() === ""
-                            ? "miniapps.editor.validation.columnNameRequired"
-                            : "miniapps.editor.validation.columnNameInvalid",
-                          { index: index + 1 },
-                        )
-                      : t("miniapps.editor.validation.columnIndexInvalid", {
-                          index: index + 1,
-                        })}
-                  </p>
-                ) : null}
-              </div>
-            );
-          })}
-          <button type="button" className="btn btn--ghost" onClick={addColumn}>
-            <PlusIcon />
-            {t("miniapps.editor.table.addColumn")}
-          </button>
-        </div>
-
-        <div className="ma-editor__rules">
-          <span className="form-field__label">
-            {t("miniapps.editor.table.rowActions")}
-          </span>
-          <p className="form-hint">{t("miniapps.editor.table.rowActionsHint")}</p>
-          {findIssue(issues, widget.id, FIELD_ROW_ACTIONS) !== undefined ? (
-            <p className="form-hint ma-editor__field-error">
-              {t("miniapps.editor.validation.rowActionsTooMany", {
-                max: TABLE_ROW_ACTIONS_MAX,
-              })}
-            </p>
-          ) : null}
-          {widget.rowActions.map((action, index) => {
-            const labelInvalid = invalidActionLabelRows.has(index);
-            const scriptInvalid = invalidActionScriptRows.has(index);
-            return (
-              <div className="ma-editor__rule-row" key={index}>
-                <div className="ma-editor__rule">
-                  <input
-                    className={`input${labelInvalid ? " input--error" : ""}`}
-                    type="text"
-                    value={action.label}
-                    aria-invalid={labelInvalid}
-                    placeholder={t("miniapps.editor.table.rowActionLabelPlaceholder")}
-                    aria-label={t("miniapps.editor.table.rowActionLabel")}
-                    onChange={(e) =>
-                      updateRowAction(
-                        index,
-                        { label: e.target.value },
-                        `rowActionLabel:${widget.id}:${index}`,
-                      )
-                    }
-                  />
-                  <button
-                    type="button"
-                    className="btn btn--danger btn--icon"
-                    onClick={() => removeRowAction(index)}
-                    aria-label={t("miniapps.editor.table.removeRowAction")}
-                    title={t("miniapps.editor.table.removeRowAction")}
-                  >
-                    <TrashIcon />
-                  </button>
-                </div>
-                <IconPicker
-                  value={action.icon}
-                  onChange={(icon) =>
-                    updateRowAction(
+      <div className="ma-editor__rules">
+        <span className="form-field__label">
+          {t("miniapps.editor.table.columns")}
+        </span>
+        <p className="form-hint">{t("miniapps.editor.table.columnsHint")}</p>
+        {findIssue(issues, widget.id, FIELD_COLUMNS) !== undefined ? (
+          <p className="form-hint ma-editor__field-error">
+            {t("miniapps.editor.validation.columnsRequired")}
+          </p>
+        ) : null}
+        {widget.columns.map((column, index) => {
+          const nameInvalid = invalidNameRows.has(index);
+          const indexInvalid = invalidIndexRows.has(index);
+          return (
+            <div className="ma-editor__rule-row" key={index}>
+              <div className="ma-editor__rule">
+                <input
+                  className={`input${nameInvalid ? " input--error" : ""}`}
+                  type="text"
+                  value={column.name}
+                  aria-invalid={nameInvalid}
+                  placeholder={t("miniapps.editor.table.columnNamePlaceholder")}
+                  aria-label={t("miniapps.editor.table.columnName")}
+                  onChange={(e) =>
+                    updateColumn(
                       index,
-                      { icon },
-                      `rowActionIcon:${widget.id}:${index}`,
+                      { name: e.target.value },
+                      `columnName:${widget.id}:${index}`,
                     )
                   }
                 />
-                <textarea
-                  className={`input${scriptInvalid ? " input--error" : ""}`}
-                  rows={2}
-                  value={action.script}
-                  aria-invalid={scriptInvalid}
-                  placeholder={t("miniapps.editor.table.rowActionScriptPlaceholder")}
-                  aria-label={t("miniapps.editor.table.rowActionScript")}
+                <input
+                  className={`input${indexInvalid ? " input--error" : ""}`}
+                  type="number"
+                  min={0}
+                  value={column.index}
+                  aria-invalid={indexInvalid}
+                  aria-label={t("miniapps.editor.table.columnIndex")}
+                  onChange={(e) => {
+                    const parsed = Number.parseInt(e.target.value, 10);
+                    updateColumn(
+                      index,
+                      { index: Number.isFinite(parsed) ? Math.max(0, parsed) : 0 },
+                      `columnIndex:${widget.id}:${index}`,
+                    );
+                  }}
+                />
+                <input
+                  className="input"
+                  type="text"
+                  value={column.title ?? ""}
+                  placeholder={t("miniapps.editor.table.columnTitlePlaceholder")}
+                  aria-label={t("miniapps.editor.table.columnTitle")}
+                  onChange={(e) =>
+                    updateColumn(
+                      index,
+                    // Empty title clears back to undefined — the renderer
+                    // then falls back to the column `name` as the header.
+                    { title: e.target.value || undefined },
+                      `columnTitle:${widget.id}:${index}`,
+                    )
+                  }
+                />
+                <button
+                  type="button"
+                  className="btn btn--danger btn--icon"
+                  onClick={() => removeColumn(index)}
+                  aria-label={t("miniapps.editor.table.removeColumn")}
+                  title={t("miniapps.editor.table.removeColumn")}
+                >
+                  <TrashIcon />
+                </button>
+              </div>
+              {nameInvalid || indexInvalid ? (
+                <p className="form-hint ma-editor__field-error">
+                  {nameInvalid
+                    ? t(
+                        column.name.trim() === ""
+                          ? "miniapps.editor.validation.columnNameRequired"
+                          : "miniapps.editor.validation.columnNameInvalid",
+                        { index: index + 1 },
+                      )
+                    : t("miniapps.editor.validation.columnIndexInvalid", {
+                        index: index + 1,
+                      })}
+                </p>
+              ) : null}
+            </div>
+          );
+        })}
+        <button type="button" className="btn btn--ghost" onClick={addColumn}>
+          <PlusIcon />
+          {t("miniapps.editor.table.addColumn")}
+        </button>
+      </div>
+
+      <div className="ma-editor__rules">
+        <span className="form-field__label">
+          {t("miniapps.editor.table.rowActions")}
+        </span>
+        <p className="form-hint">{t("miniapps.editor.table.rowActionsHint")}</p>
+        {findIssue(issues, widget.id, FIELD_ROW_ACTIONS) !== undefined ? (
+          <p className="form-hint ma-editor__field-error">
+            {t("miniapps.editor.validation.rowActionsTooMany", {
+              max: TABLE_ROW_ACTIONS_MAX,
+            })}
+          </p>
+        ) : null}
+        {widget.rowActions.map((action, index) => {
+          const labelInvalid = invalidActionLabelRows.has(index);
+          const scriptInvalid = invalidActionScriptRows.has(index);
+          return (
+            <div className="ma-editor__rule-row" key={index}>
+              <div className="ma-editor__rule">
+                <input
+                  className={`input${labelInvalid ? " input--error" : ""}`}
+                  type="text"
+                  value={action.label}
+                  aria-invalid={labelInvalid}
+                  placeholder={t("miniapps.editor.table.rowActionLabelPlaceholder")}
+                  aria-label={t("miniapps.editor.table.rowActionLabel")}
                   onChange={(e) =>
                     updateRowAction(
                       index,
-                      { script: e.target.value },
-                      `rowActionScript:${widget.id}:${index}`,
+                      { label: e.target.value },
+                      `rowActionLabel:${widget.id}:${index}`,
                     )
                   }
                 />
-                <p className="form-hint">
-                  {rowVars === ""
-                    ? t("miniapps.editor.table.rowVarsEmpty")
-                    : t("miniapps.editor.table.rowVars", { vars: rowVars })}
-                </p>
-                {labelInvalid || scriptInvalid ? (
-                  <p className="form-hint ma-editor__field-error">
-                    {labelInvalid
-                      ? t("miniapps.editor.validation.rowActionLabelRequired", {
-                          index: index + 1,
-                        })
-                      : t("miniapps.editor.validation.rowActionScriptRequired", {
-                          index: index + 1,
-                        })}
-                  </p>
-                ) : null}
+                <button
+                  type="button"
+                  className="btn btn--danger btn--icon"
+                  onClick={() => removeRowAction(index)}
+                  aria-label={t("miniapps.editor.table.removeRowAction")}
+                  title={t("miniapps.editor.table.removeRowAction")}
+                >
+                  <TrashIcon />
+                </button>
               </div>
-            );
-          })}
-          <button type="button" className="btn btn--ghost" onClick={addRowAction}>
-            <PlusIcon />
-            {t("miniapps.editor.table.addRowAction")}
-          </button>
-        </div>
+              <IconPicker
+                value={action.icon}
+                onChange={(icon) =>
+                  updateRowAction(
+                    index,
+                    { icon },
+                    `rowActionIcon:${widget.id}:${index}`,
+                  )
+                }
+              />
+              <textarea
+                className={`input${scriptInvalid ? " input--error" : ""}`}
+                rows={2}
+                value={action.script}
+                aria-invalid={scriptInvalid}
+                placeholder={t("miniapps.editor.table.rowActionScriptPlaceholder")}
+                aria-label={t("miniapps.editor.table.rowActionScript")}
+                onChange={(e) =>
+                  updateRowAction(
+                    index,
+                    { script: e.target.value },
+                    `rowActionScript:${widget.id}:${index}`,
+                  )
+                }
+              />
+              <p className="form-hint">
+                {rowVars === ""
+                  ? t("miniapps.editor.table.rowVarsEmpty")
+                  : t("miniapps.editor.table.rowVars", { vars: rowVars })}
+              </p>
+              {labelInvalid || scriptInvalid ? (
+                <p className="form-hint ma-editor__field-error">
+                  {labelInvalid
+                    ? t("miniapps.editor.validation.rowActionLabelRequired", {
+                        index: index + 1,
+                      })
+                    : t("miniapps.editor.validation.rowActionScriptRequired", {
+                        index: index + 1,
+                      })}
+                </p>
+              ) : null}
+            </div>
+          );
+        })}
+        <button type="button" className="btn btn--ghost" onClick={addRowAction}>
+          <PlusIcon />
+          {t("miniapps.editor.table.addRowAction")}
+        </button>
+      </div>
+    
       </>
     );
   }
+
+  if (section === "mapping") return null;
 
   // section === "status" — probe source + interval only; a table has no
   // StatusMapping, so `mapping` is omitted (the probe tester hides its
@@ -1594,18 +1613,51 @@ export function LogViewerForm({
   const { t } = useTranslation();
   if (section === "content") {
     return (
-      <LabelField
-        widgetId={widget.id}
-        value={widget.label}
-        artifactNames={artifactNames}
-        issue={findIssue(issues, widget.id, FIELD_LABEL)}
-        onChange={(label) =>
-          onChange(
-            (w) => (w.kind === "log-viewer" ? { ...w, label } : w),
-            `label:${widget.id}`,
-          )
-        }
-      />
+      <>
+        <LabelField
+          widgetId={widget.id}
+          value={widget.label}
+          artifactNames={artifactNames}
+          issue={findIssue(issues, widget.id, FIELD_LABEL)}
+          onChange={(label) =>
+            onChange(
+              (w) => (w.kind === "log-viewer" ? { ...w, label } : w),
+              `label:${widget.id}`,
+            )
+          }
+        />
+        {/* Buffer size and auto-scroll are display configuration — they live
+            in the Content tab (the log body itself is the display). */}
+        <NumberField
+          label={t("miniapps.editor.logViewer.maxLines")}
+          value={widget.maxLines}
+          min={LOG_MAX_LINES_MIN}
+          max={LOG_MAX_LINES_MAX}
+          onChange={(maxLines) =>
+            onChange(
+              (w) => (w.kind === "log-viewer" ? { ...w, maxLines } : w),
+              `maxLines:${widget.id}`,
+            )
+          }
+        />
+        <FieldHint
+          issue={findIssue(issues, widget.id, FIELD_MAX_LINES)}
+          hint={t("miniapps.editor.logViewer.maxLinesHint")}
+        />
+        <div className="form-checkbox">
+          <ToggleSwitch
+            checked={widget.autoScroll}
+            onChange={(autoScroll) =>
+              onChange(
+                (w) => (w.kind === "log-viewer" ? { ...w, autoScroll } : w),
+                `autoScroll:${widget.id}`,
+              )
+            }
+            ariaLabel={t("miniapps.editor.logViewer.autoScroll")}
+          />
+          <span>{t("miniapps.editor.logViewer.autoScroll")}</span>
+        </div>
+      </>
     );
   }
 
@@ -1637,42 +1689,7 @@ export function LogViewerForm({
     );
   }
 
-  if (section === "notify") return null;
-
-  // section === "mapping"
-  return (
-    <>
-      <NumberField
-        label={t("miniapps.editor.logViewer.maxLines")}
-        value={widget.maxLines}
-        min={LOG_MAX_LINES_MIN}
-        max={LOG_MAX_LINES_MAX}
-        onChange={(maxLines) =>
-          onChange(
-            (w) => (w.kind === "log-viewer" ? { ...w, maxLines } : w),
-            `maxLines:${widget.id}`,
-          )
-        }
-      />
-      <FieldHint
-        issue={findIssue(issues, widget.id, FIELD_MAX_LINES)}
-        hint={t("miniapps.editor.logViewer.maxLinesHint")}
-      />
-      <div className="form-checkbox">
-        <ToggleSwitch
-          checked={widget.autoScroll}
-          onChange={(autoScroll) =>
-            onChange(
-              (w) => (w.kind === "log-viewer" ? { ...w, autoScroll } : w),
-              `autoScroll:${widget.id}`,
-            )
-          }
-          ariaLabel={t("miniapps.editor.logViewer.autoScroll")}
-        />
-        <span>{t("miniapps.editor.logViewer.autoScroll")}</span>
-      </div>
-    </>
-  );
+  return null;
 }
 export function LinkForm({
   section,

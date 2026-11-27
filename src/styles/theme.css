@@ -1,5 +1,9 @@
 :root,
 [data-theme="light"] {
+  /* Native form controls (select, checkbox, scrollbars) must follow the
+     active theme: without `color-scheme` the webview renders them with the
+     OS light palette — a white select inside a dark mini-app panel. */
+  color-scheme: light;
   --color-primary: #2563eb;
   --color-secondary: #10b981;
   /* App-owned "run" accent (green). Distinct from `--color-secondary`, which
@@ -92,6 +96,9 @@
 }
 
 [data-theme="dark"] {
+  /* See the light block: dark native controls (select dropdown, checkmarks)
+     instead of OS-light chrome. */
+  color-scheme: dark;
   --color-primary: #2563eb;
   --color-secondary: #10b981;
   --app-color-run: #10b981;
@@ -3743,6 +3750,21 @@ body.is-editor-fullscreen .output-panel {
 
 .number-stepper__input::-webkit-outer-spin-button,
 .number-stepper__input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+/* Native number-input spinners never match the app's button language, and
+   fields where stepping makes no sense (mapping thresholds, table column
+   indices, the HTTP port) keep the plain input — so the arrows are hidden
+   for EVERY number input, not just the ones inside a NumberStepper. */
+input[type="number"] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+input[type="number"]::-webkit-outer-spin-button,
+input[type="number"]::-webkit-inner-spin-button {
   -webkit-appearance: none;
   margin: 0;
 }
@@ -10817,6 +10839,33 @@ body.is-editor-fullscreen .output-panel {
   width: 100%;
   padding: 6px 10px;
   font-size: 13px;
+  /* Paint the closed control with the app's own tokens. Native select
+     chrome is theme-locked by the webview (GTK palette on WebKitGTK), so it
+     cannot follow `--color-*` — appearance must go for the widget to match
+     the canonical `.dropdown__trigger` look in the dark theme. The POPUP
+     list stays native (themed by `color-scheme`). */
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 28px;
+}
+
+.miniapp-widget__select-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.miniapp-widget__select-caret {
+  position: absolute;
+  right: 10px;
+  width: 0;
+  height: 0;
+  border-left: 5px solid transparent;
+  border-right: 5px solid transparent;
+  border-top: 6px solid var(--color-text-muted);
+  pointer-events: none;
 }
 
 /* Checklist rows: a wrapping flex list of checkbox + text pairs. The native
@@ -11801,12 +11850,14 @@ body.is-editor-fullscreen .output-panel {
   gap: 4px;
 }
 
-/* The × affordance that appears on a selected widget (top-right corner). Its
-   pointerdown is stopped so clicking it never starts a move drag. */
+/* The × affordance that appears on a selected widget. It sits on the top
+   edge, just left of the NE corner, because the NE resize handle occupies
+   that corner and would swallow clicks aimed at the ×. Its pointerdown is
+   stopped so clicking it never starts a move drag. */
 .ma-canvas-widget__delete {
   position: absolute;
   top: -8px;
-  right: -8px;
+  right: 16px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -11901,6 +11952,38 @@ body.is-editor-fullscreen .output-panel {
   gap: 10px;
   border-top: 1px solid var(--color-border);
   padding-top: 10px;
+}
+
+/* Content ⇄ Layout tab pair in the widget inspector. Same underline-tab
+   pattern as `.library-tabs`, scaled down for the 340px panel (13px text,
+   tight padding). Not `.btn` — tab switching is navigation, not an action. */
+.ma-properties__tabs {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.ma-properties__tab {
+  padding: 6px 12px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    color 0.15s,
+    border-color 0.15s;
+}
+
+.ma-properties__tab:hover {
+  color: var(--color-text);
+}
+
+.ma-properties__tab.is-active {
+  border-bottom-color: var(--color-primary);
+  color: var(--color-text);
 }
 
 .ma-properties__group-toggle {

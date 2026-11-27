@@ -1,12 +1,18 @@
-import { ReactElement, useMemo } from "react";
+import { ReactElement, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { EMPTY_ISSUES, MIN_PANEL_HEIGHT, MIN_PANEL_WIDTH, MIN_WIDGET_W, minWidgetHeightFor } from "./constants";
 import { MiniApp, MiniAppWidget, PanelSize, WidgetLayout } from "../../../types";
 import { MiniAppValidationIssue } from "../../../utils/validateMiniApp";
+import {
+  FIELD_ARTIFACT_NAME,
+  FIELD_SLIDER_NAME,
+  FIELD_VALUE_NAME,
+  findIssue,
+} from "../../../utils/validateMiniApp";
 import { DropdownOption } from "../../Dropdown";
 import { CopyIcon, TrashIcon } from "../../icons";
 import { clampLayoutToPanel, clampWidgetsToPanel, collectArtifactNames } from "./constants";
-import { CollapsibleSection, NumberField } from "./fields";
+import { CollapsibleSection, FieldHint, NumberField } from "./fields";
 import { WidgetForm, widgetKindGlyph } from "./forms";
 
 export interface PropertiesPanelProps {
@@ -37,6 +43,16 @@ export function PropertiesPanel({
   onDuplicateWidget,
 }: PropertiesPanelProps): ReactElement {
   const { t } = useTranslation();
+  // Content ⇄ Layout are a TAB pair (not collapsible sections): exactly one
+  // of the two blocks is visible. Content is the default — it is what the
+  // author came here to edit. The tab resets when another widget is picked.
+  const [contentLayoutTab, setContentLayoutTab] = useState<
+    "content" | "layout"
+  >("content");
+  const selectedWidgetId = selectedWidget?.id ?? null;
+  useEffect(() => {
+    setContentLayoutTab("content");
+  }, [selectedWidgetId]);
 
   // The set of `${name}` references offerable in the panel's text fields.
   // Recomputed only when the widget list changes.
@@ -52,6 +68,68 @@ export function PropertiesPanel({
         ? EMPTY_ISSUES
         : issues.filter((issue) => issue.widgetId === selectedWidget.id),
     [issues, selectedWidget],
+  );
+
+  // The widget's OWN variable name ("Название") is a panel-level identity
+  // field, so it lives in the shared properties header — above the
+  // Content/Layout tabs — for every kind that has one (artifact, slider,
+  // select, checklist). Kinds without a name render nothing here.
+  const nameField = useMemo(() => {
+    if (selectedWidget === null) return null;
+    switch (selectedWidget.kind) {
+      case "artifact":
+        return {
+          value: selectedWidget.name,
+          issueField: FIELD_ARTIFACT_NAME,
+          historyKey: `artifactName:${selectedWidget.id}`,
+          projected: false,
+          onChange: (name: string) =>
+            onUpdateWidget(
+              selectedWidget.id,
+              (w) => (w.kind === "artifact" ? { ...w, name } : w),
+              `artifactName:${selectedWidget.id}`,
+            ),
+        };
+      case "slider":
+        return {
+          value: selectedWidget.name,
+          issueField: FIELD_SLIDER_NAME,
+          historyKey: `sliderName:${selectedWidget.id}`,
+          projected: (selectedWidget.targetArtifact ?? "").trim() !== "",
+          onChange: (name: string) =>
+            onUpdateWidget(
+              selectedWidget.id,
+              (w) => (w.kind === "slider" ? { ...w, name } : w),
+              `sliderName:${selectedWidget.id}`,
+            ),
+        };
+      case "select":
+      case "checklist":
+        return {
+          value: selectedWidget.name,
+          issueField: FIELD_VALUE_NAME,
+          historyKey: `valueName:${selectedWidget.id}`,
+          projected: (selectedWidget.targetArtifact ?? "").trim() !== "",
+          onChange: (name: string) =>
+            onUpdateWidget(
+              selectedWidget.id,
+              (w) =>
+                w.kind === "select" || w.kind === "checklist"
+                  ? { ...w, name }
+                  : w,
+              `valueName:${selectedWidget.id}`,
+            ),
+        };
+      default:
+        return null;
+    }
+  }, [selectedWidget, onUpdateWidget]);
+  const nameIssue = useMemo(
+    () =>
+      selectedWidget === null || nameField === null
+        ? undefined
+        : findIssue(widgetIssues, selectedWidget.id, nameField.issueField),
+    [widgetIssues, selectedWidget, nameField],
   );
 
   if (selectedWidget === null) {
@@ -73,8 +151,9 @@ export function PropertiesPanel({
     selectedWidget.kind === "status" ||
     selectedWidget.kind === "toggle" ||
     selectedWidget.kind === "gauge" ||
-    selectedWidget.kind === "sparkline" ||
-    selectedWidget.kind === "table";
+    selectedWidget.kind === "sparkline";
+  // NOTE: table / log-viewer carry a probe but NO mapping — their display
+  // configuration lives in the Content tab, so they get no Mapping group.
   // W5 notify rules exist only on the dedicated status widget. Toggle-backed
   // status probes deliberately do not get one — a switch flipping is its own
   // feedback; the rules target "alert me when the indicator changes" panels.
@@ -95,19 +174,118 @@ export function PropertiesPanel({
           {t(`miniapps.editor.widgetType.${selectedWidget.kind}`)}
         </span>
 
-        {/* Content first: the label and the action(s) are what the author came
-            here to set. Layout is last and collapsed — it is precision
-            fine-tuning for what the canvas already does by dragging. */}
-        <CollapsibleSection title={t("miniapps.editor.section.content")}>
-          <WidgetForm
-            section="content"
-            widget={selectedWidget}
-            commandOptions={commandOptions}
-            artifactNames={artifactNames}
-            issues={widgetIssues}
-            onChange={onChangeWidget}
-          />
-        </CollapsibleSection>
+        {/* Duplicate / delete sit at the TOP of the inspector — they are the
+            most urgent panel-level actions, above the per-section forms. */}
+        <div className="ma-properties__actions">
+          <button
+            type="button"
+            className="btn btn--ghost"
+            onClick={onDuplicateWidget}
+          >
+            <CopyIcon />
+            {t("miniapps.editor.duplicateWidget")}
+          </button>
+          <button
+            type="button"
+            className="btn btn--danger"
+            onClick={() => onRemoveWidget(selectedWidget.id)}
+          >
+            <TrashIcon />
+            {t("miniapps.editor.deleteWidget")}
+          </button>
+        </div>
+
+        {nameField !== null ? (
+          <div className="form-field">
+            <span className="form-field__label">
+              {t("miniapps.editor.artifactName")}
+            </span>
+            <input
+              className={`input${nameIssue !== undefined ? " input--error" : ""}`}
+              type="text"
+              value={nameField.value}
+              aria-label={t("miniapps.editor.artifactName")}
+              aria-required="true"
+              aria-invalid={nameIssue !== undefined}
+              onChange={(e) => nameField.onChange(e.target.value)}
+            />
+            <FieldHint
+              issue={nameIssue}
+              hint={
+                nameField.projected
+                  ? t("miniapps.editor.sliderNameProjectionHint")
+                  : t("miniapps.editor.artifactNameHint")
+              }
+            />
+          </div>
+        ) : null}
+
+        {/* Content ⇄ Layout tabs: the label and the action(s) are what the
+            author came here to set (default tab); Layout is precision
+            fine-tuning for what the canvas already does by dragging. Status /
+            mapping / notify stay collapsible sections below — they belong to
+            probe widgets only and are neither content nor layout. */}
+        <div
+          className="ma-properties__tabs"
+          role="tablist"
+          aria-label={t("miniapps.editor.properties")}
+        >
+          <button
+            type="button"
+            role="tab"
+            id={`ma-props-tab-content-${selectedWidget.id}`}
+            aria-controls={`ma-props-panel-content-${selectedWidget.id}`}
+            aria-selected={contentLayoutTab === "content"}
+            className={`ma-properties__tab${
+              contentLayoutTab === "content" ? " is-active" : ""
+            }`}
+            onClick={() => setContentLayoutTab("content")}
+          >
+            {t("miniapps.editor.section.content")}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            id={`ma-props-tab-layout-${selectedWidget.id}`}
+            aria-controls={`ma-props-panel-layout-${selectedWidget.id}`}
+            aria-selected={contentLayoutTab === "layout"}
+            className={`ma-properties__tab${
+              contentLayoutTab === "layout" ? " is-active" : ""
+            }`}
+            onClick={() => setContentLayoutTab("layout")}
+          >
+            {t("miniapps.editor.section.layout")}
+          </button>
+        </div>
+        {contentLayoutTab === "content" ? (
+          <div
+            role="tabpanel"
+            id={`ma-props-panel-content-${selectedWidget.id}`}
+            aria-labelledby={`ma-props-tab-content-${selectedWidget.id}`}
+          >
+            <WidgetForm
+              section="content"
+              widget={selectedWidget}
+              commandOptions={commandOptions}
+              artifactNames={artifactNames}
+              issues={widgetIssues}
+              onChange={onChangeWidget}
+            />
+          </div>
+        ) : (
+          <div
+            role="tabpanel"
+            id={`ma-props-panel-layout-${selectedWidget.id}`}
+            aria-labelledby={`ma-props-tab-layout-${selectedWidget.id}`}
+          >
+            <LayoutFields
+              layout={selectedWidget.layout}
+              panelSize={draft.panelSize}
+              minHeight={minWidgetHeightFor(selectedWidget.kind)}
+              onChange={(patch) => onUpdateWidgetLayout(selectedWidget.id, patch)}
+            />
+          </div>
+        )}
 
         {hasStatus ? (
           <CollapsibleSection title={t("miniapps.editor.section.status")}>
@@ -151,36 +329,6 @@ export function PropertiesPanel({
           </CollapsibleSection>
         ) : null}
 
-        <CollapsibleSection
-          title={t("miniapps.editor.section.layout")}
-          defaultOpen={false}
-        >
-          <LayoutFields
-            layout={selectedWidget.layout}
-            panelSize={draft.panelSize}
-            minHeight={minWidgetHeightFor(selectedWidget.kind)}
-            onChange={(patch) => onUpdateWidgetLayout(selectedWidget.id, patch)}
-          />
-        </CollapsibleSection>
-
-        <div className="ma-properties__actions">
-          <button
-            type="button"
-            className="btn btn--ghost"
-            onClick={onDuplicateWidget}
-          >
-            <CopyIcon />
-            {t("miniapps.editor.duplicateWidget")}
-          </button>
-          <button
-            type="button"
-            className="btn btn--danger"
-            onClick={() => onRemoveWidget(selectedWidget.id)}
-          >
-            <TrashIcon />
-            {t("miniapps.editor.deleteWidget")}
-          </button>
-        </div>
       </div>
     </aside>
   );

@@ -12,8 +12,10 @@ import {
   FIELD_NAME,
   FIELD_OPTIONS,
   FIELD_SLIDER_MAX,
+  FIELD_SLIDER_NAME,
   FIELD_SLIDER_STEP,
   FIELD_TEXT_CONTENT,
+  FIELD_VALUE_NAME,
   FIELD_TEXT_FONT_SIZE,
   FIELD_TARGET_ARTIFACT,
   FIELD_URL,
@@ -660,6 +662,7 @@ describe("validateMiniApp — slider widgets", () => {
       kind: "slider",
       layout: LAYOUT,
       label: "Brightness",
+      name: "volume",
       targetArtifact: "configPath",
       min: 0,
       max: 100,
@@ -673,18 +676,71 @@ describe("validateMiniApp — slider widgets", () => {
     expect(validateMiniApp(draft)).toEqual([]);
   });
 
-  it("flags an empty targetArtifact", () => {
-    const draft = makeDraft([artifact("a1"), slider("s1", { targetArtifact: "" })]);
+  it("accepts a self-storing slider with no targetArtifact", () => {
+    const draft = makeDraft([
+      slider("s1", { name: "volume", targetArtifact: undefined }),
+    ]);
+    expect(validateMiniApp(draft)).toEqual([]);
+  });
+
+  it("flags an unnamed self-storing slider", () => {
+    const draft = makeDraft([
+      slider("s1", { name: "", targetArtifact: undefined }),
+    ]);
     expect(
-      findIssue(validateMiniApp(draft), "s1", FIELD_TARGET_ARTIFACT),
+      findIssue(validateMiniApp(draft), "s1", FIELD_SLIDER_NAME),
     ).toMatchObject({
-      messageKey: "miniapps.editor.validation.targetArtifactRequired",
+      messageKey: "miniapps.editor.validation.artifactNameRequired",
     });
+  });
+
+  it("flags an invalid self-storing slider name", () => {
+    const draft = makeDraft([
+      slider("s1", { name: "1bad", targetArtifact: undefined }),
+    ]);
+    expect(
+      findIssue(validateMiniApp(draft), "s1", FIELD_SLIDER_NAME),
+    ).toMatchObject({
+      messageKey: "miniapps.editor.artifactNameInvalid",
+    });
+  });
+
+  it("flags a slider name taken by an artifact", () => {
+    const draft = makeDraft([
+      artifact("a1", { name: "volume" }),
+      slider("s1", { name: "volume", targetArtifact: undefined }),
+    ]);
+    expect(
+      validateMiniApp(draft).filter((i) => i.field === FIELD_SLIDER_NAME),
+    ).toHaveLength(1);
+  });
+
+  it("flags a slider name taken by another self-storing slider", () => {
+    const draft = makeDraft([
+      slider("s1", { name: "volume", targetArtifact: undefined }),
+      slider("s2", { name: "volume", targetArtifact: undefined }),
+    ]);
+    expect(
+      validateMiniApp(draft).filter((i) => i.field === FIELD_SLIDER_NAME),
+    ).toHaveLength(2);
+  });
+
+  it("does NOT flag a slider name that only a projected slider reuses", () => {
+    // Two sliders BOTH projecting into artifacts may share a name: self
+    // storage is off, so the names never collide in the value map.
+    const draft = makeDraft([
+      artifact("a1"),
+      slider("s1", { name: "shared", targetArtifact: "a" }),
+      slider("s2", { name: "shared", targetArtifact: "a" }),
+    ]);
+    expect(
+      validateMiniApp(draft).filter((i) => i.field === FIELD_SLIDER_NAME),
+    ).toHaveLength(0);
   });
 
   it("flags a targetArtifact no artifact widget declares", () => {
     const draft = makeDraft([
-      slider("s1", { targetArtifact: "brightness" }),
+      slider("s1", { name: "volume", targetArtifact: "brightness" }),
     ]);
     expect(
       findIssue(validateMiniApp(draft), "s1", FIELD_TARGET_ARTIFACT),
@@ -696,7 +752,10 @@ describe("validateMiniApp — slider widgets", () => {
 
   it("accepts a targetArtifact name only a later artifact widget declares", () => {
     // Widget order must not matter: the artifact list is panel-wide.
-    const draft = makeDraft([slider("s1"), artifact("a1")]);
+    const draft = makeDraft([
+      slider("s1", { name: "volume", targetArtifact: "configPath" }),
+      artifact("a1"),
+    ]);
     expect(validateMiniApp(draft)).toEqual([]);
   });
 
@@ -767,6 +826,7 @@ describe("validateMiniApp — select / checklist widgets", () => {
       kind,
       layout: LAYOUT,
       label: "Mode",
+      name: kind === "select" ? "modeChoice" : "tags",
       targetArtifact: "configPath",
       options: [{ value: "on", label: "Enabled" }],
       ...overrides,
@@ -858,16 +918,42 @@ describe("validateMiniApp — select / checklist widgets", () => {
     ).toBeDefined();
   });
 
-  it("flags the same targetArtifact rules as a slider", () => {
+  it("accepts a self-storing select with no targetArtifact", () => {
     const draft = makeDraft([
-      choice("sel1", "select", { targetArtifact: "" }),
+      choice("sel1", "select", { targetArtifact: undefined }),
     ]);
-    const issues = validateMiniApp(draft);
+    expect(validateMiniApp(draft)).toEqual([]);
+  });
+
+  it("flags an unnamed self-storing checklist", () => {
+    const draft = makeDraft([
+      choice("chk1", "checklist", { name: "", targetArtifact: undefined }),
+    ]);
     expect(
-      findIssue(issues, "sel1", FIELD_TARGET_ARTIFACT),
+      findIssue(validateMiniApp(draft), "chk1", FIELD_VALUE_NAME),
     ).toMatchObject({
-      messageKey: "miniapps.editor.validation.targetArtifactRequired",
+      messageKey: "miniapps.editor.validation.artifactNameRequired",
     });
+  });
+
+  it("flags a select name colliding with a slider name", () => {
+    const draft = makeDraft([
+      {
+        id: "s1",
+        kind: "slider",
+        layout: LAYOUT,
+        label: "Volume",
+        name: "shared",
+        targetArtifact: undefined,
+        min: 0,
+        max: 100,
+        step: 1,
+      },
+      choice("sel1", "select", { name: "shared", targetArtifact: undefined }),
+    ]);
+    expect(
+      validateMiniApp(draft).filter((i) => i.field === FIELD_VALUE_NAME),
+    ).toHaveLength(1);
   });
 
   it("requires a label on both kinds (they render it)", () => {

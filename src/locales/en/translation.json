@@ -569,7 +569,7 @@
         "log-viewer": "Log viewer",
         "link": "Link"
       },
-      "deleteWidget": "Delete widget",
+      "deleteWidget": "Delete",
       "label": "Label",
       "labelPlaceholder": "Connect",
       "action": "Action",
@@ -713,6 +713,8 @@
       "targetArtifactPlaceholder": "Choose an artifact…",
       "targetArtifactHint": "Name of a panel artifact — the widget writes its value there, available to other widgets as ${name}.",
       "targetArtifactNoArtifacts": "Add an artifact widget to the panel first.",
+      "targetArtifactNone": "— no projection",
+      "sliderNameProjectionHint": "Unused while projecting into an artifact.",
       "slider": {
         "min": "Min",
         "max": "Max",
@@ -793,6 +795,7 @@
         "secretCannotPersist": "Secret artifacts cannot be saved to disk — this option is only available for Path/Text artifacts.",
         "targetArtifactRequired": "Name the artifact this widget writes to.",
         "targetArtifactUnknown": "No artifact named \"{{name}}\" — add an artifact widget first.",
+        "valueNameDuplicate": "Name is taken by an artifact or another value widget.",
         "optionsRequired": "Add at least one option.",
         "optionsTooMany": "No more than {{max}} options.",
         "optionLabelRequired": "Option {{index}} needs a label.",
@@ -819,7 +822,7 @@
       },
       "undo": "Undo",
       "redo": "Redo",
-      "duplicateWidget": "Duplicate widget",
+      "duplicateWidget": "Duplicate",
       "paletteHint": "Drag onto the panel, or click to add.",
       "widgetTypeHint": {
         "button": "Runs a command or an inline script on click.",
@@ -872,6 +875,8 @@
       },
       "artifactLabelHint": "Shown on the panel. The Name above is how you reference the value.",
       "artifactValueHint": "Starting value. The user can change it while the panel is running.",
+      "artifactPlaceholder": "Placeholder",
+      "artifactPlaceholderHint": "Hint text in the empty input. Empty — the default “Enter value”.",
       "artifactPersist": "Save value on restart",
       "artifactPersistHint": "When enabled, the value entered in the running mini-app is saved and restored next time you open it.",
       "artifactPersistSecretDisabled": "Not available for Secret artifacts.",

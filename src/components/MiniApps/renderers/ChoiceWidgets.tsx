@@ -16,7 +16,12 @@ export function SelectWidget({
   artifactNames,
   valuesMap,
 }: SelectWidgetProps): ReactElement {
-  const stored = artifactValues[widget.targetArtifact] ?? "";
+  // Storage key: projection mode uses the target artifact; self mode (the
+  // default) keys the runner's value map by the widget's own name.
+  const projectionTarget = widget.targetArtifact ?? "";
+  const storageKey =
+    projectionTarget.trim() !== "" ? projectionTarget : widget.name;
+  const stored = artifactValues[storageKey] ?? "";
   const resolvedLabel = resolveArtifactValues(
     widget.label,
     valuesMap,
@@ -25,21 +30,27 @@ export function SelectWidget({
   return (
     <div className="miniapp-widget__select">
       <span className="miniapp-widget__label">{resolvedLabel}</span>
-      <select
-        className="input miniapp-widget__select-input"
-        value={stored}
-        aria-label={resolvedLabel}
-        onChange={(event) => {
-          onArtifactChange(widget.targetArtifact, event.target.value);
-        }}
-      >
-        <option value="">—</option>
-        {widget.options.map((option, index) => (
-          <option key={index} value={optionValueFor(option)}>
-            {option.label}
-          </option>
-        ))}
-      </select>
+      <div className="miniapp-widget__select-wrap">
+        <select
+          className="input miniapp-widget__select-input"
+          value={stored}
+          aria-label={resolvedLabel}
+          onChange={(event) => {
+            onArtifactChange(storageKey, event.target.value);
+          }}
+        >
+          <option value="">—</option>
+          {widget.options.map((option, index) => (
+            <option key={index} value={optionValueFor(option)}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+        {/* Custom caret: the native arrow is theme-locked by the webview
+            (GTK/UA palette), so it cannot follow the dark tokens. Drawn with
+            border colours so it reads in both themes. */}
+        <span className="miniapp-widget__select-caret" aria-hidden="true" />
+      </div>
     </div>
   );
 }
@@ -57,7 +68,10 @@ export function ChecklistWidget({
   artifactNames,
   valuesMap,
 }: ChecklistWidgetProps): ReactElement {
-  const stored = artifactValues[widget.targetArtifact] ?? "";
+  const projectionTarget = widget.targetArtifact ?? "";
+  const storageKey =
+    projectionTarget.trim() !== "" ? projectionTarget : widget.name;
+  const stored = artifactValues[storageKey] ?? "";
   const checked = new Set(
     stored.length > 0 ? stored.split(",").map((part) => part.trim()) : [],
   );
@@ -73,7 +87,7 @@ export function ChecklistWidget({
     } else {
       next.delete(value);
     }
-    onArtifactChange(widget.targetArtifact, [...next].join(", "));
+    onArtifactChange(storageKey, [...next].join(", "));
   };
   return (
     <div

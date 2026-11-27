@@ -854,6 +854,7 @@ function widgetToRecord(w: MiniAppWidget): MiniAppWidgetRecord {
         id: w.id,
         layout: w.layout,
         label: w.label,
+        name: w.name,
         targetArtifact: w.targetArtifact,
         min: w.min,
         max: w.max,
@@ -867,6 +868,7 @@ function widgetToRecord(w: MiniAppWidget): MiniAppWidgetRecord {
         id: w.id,
         layout: w.layout,
         label: w.label,
+        name: w.name,
         targetArtifact: w.targetArtifact,
         options: w.options.map((option) => ({
           value: option.value,
@@ -1005,6 +1007,7 @@ function recordToWidget(r: MiniAppWidgetRecord): MiniAppWidget {
         id: r.id,
         layout,
         label: r.label,
+        name: r.name ?? "",
         targetArtifact: r.targetArtifact ?? "",
         min: finiteOr(r.min, 0),
         max: finiteOr(r.max, 100),
@@ -1018,6 +1021,7 @@ function recordToWidget(r: MiniAppWidgetRecord): MiniAppWidget {
         id: r.id,
         layout,
         label: r.label,
+        name: r.name ?? "",
         targetArtifact: r.targetArtifact ?? "",
         options: (r.options ?? []).map((option) => ({
           value: option.value,

@@ -4,8 +4,9 @@ import { useTranslation } from "react-i18next";
 import { TextStyle, WidgetStyle } from "../../../types";
 import { MiniAppValidationIssue } from "../../../utils/validateMiniApp";
 import { ArtifactRefInput } from "../ArtifactRefInput";
+import { NumberStepper } from "../../NumberStepper";
 import { ButtonColorPicker } from "./colorPickers";
-import { clamp, TEXT_ALIGNMENTS, WIDGET_STYLE_VARIANTS } from "./constants";
+import { TEXT_ALIGNMENTS, WIDGET_STYLE_VARIANTS } from "./constants";
 
 export function CollapsibleSection({
   title,
@@ -47,33 +48,26 @@ export function NumberField({
   max?: number;
   onChange: (value: number) => void;
 }): ReactElement {
+  const { t } = useTranslation();
+  // Canonical numeric field: the shared NumberStepper (ghost +/− buttons,
+  // hidden native spinners). `min`/`max` stay optional — the stepper treats
+  // an omitted bound as unbounded, and typed NaN falls back to the floor
+  // (or keeps the value when there is none), matching the old behaviour.
+  // A `<div>`, not a `<label>`: the stepper renders `<button>`s, which a
+  // wrapping `<label>` cannot contain cleanly.
   return (
-    <label className="form-field">
+    <div className="form-field">
       <span className="form-field__label">{label}</span>
-      <input
-        className="input"
-        type="number"
+      <NumberStepper
+        value={value}
         min={min}
         max={max}
-        value={value}
-        onChange={(e) => {
-          const parsed = Number.parseInt(e.target.value, 10);
-          if (!Number.isFinite(parsed)) {
-            if (min !== undefined) onChange(min);
-            return;
-          }
-          if (min !== undefined && max !== undefined) {
-            onChange(clamp(parsed, min, max));
-          } else if (min !== undefined) {
-            onChange(Math.max(min, parsed));
-          } else if (max !== undefined) {
-            onChange(Math.min(max, parsed));
-          } else {
-            onChange(parsed);
-          }
-        }}
+        ariaLabel={label}
+        incrementLabel={t("common.increment")}
+        decrementLabel={t("common.decrement")}
+        onChange={onChange}
       />
-    </label>
+    </div>
   );
 }
 export function FieldHint({
@@ -132,12 +126,16 @@ export function TargetArtifactField({
   artifactNames,
   issue,
   onChange,
+  optional = false,
 }: {
   widgetId: string;
   value: string;
   artifactNames: ReadonlyArray<string>;
   issue: MiniAppValidationIssue | undefined;
   onChange: (value: string) => void;
+  /** When set, an empty value is legal (self-storage): a "store in the
+   *  slider" option is offered and the empty-state hint explains it. */
+  optional?: boolean;
 }): ReactElement {
   const { t } = useTranslation();
   // A picker, not a free-text input: the value MUST reference an artifact
@@ -146,7 +144,12 @@ export function TargetArtifactField({
   // keeps panels with many artifacts navigable. A stale name carried by an
   // import still renders (the Dropdown falls back to the raw value as its
   // trigger text) and the validation issue below explains the fix.
-  const options = artifactNames.map((name) => ({ value: name, label: name }));
+  const options = optional
+    ? [
+        { value: "", label: t("miniapps.editor.targetArtifactNone") },
+        ...artifactNames.map((name) => ({ value: name, label: name })),
+      ]
+    : artifactNames.map((name) => ({ value: name, label: name }));
   return (
     <div className="form-field">
       <span className="form-field__label">
@@ -168,9 +171,14 @@ export function TargetArtifactField({
       <FieldHint
         issue={issue}
         hint={
-          artifactNames.length === 0
-            ? t("miniapps.editor.targetArtifactNoArtifacts")
-            : t("miniapps.editor.targetArtifactHint")
+          optional && value.trim() === ""
+            ? // Self-storage is the unconditional baseline — nothing to
+              // explain about the default. The projection hint below only
+              // appears when an artifact IS selected.
+              undefined
+            : artifactNames.length === 0
+              ? t("miniapps.editor.targetArtifactNoArtifacts")
+              : t("miniapps.editor.targetArtifactHint")
         }
       />
     </div>

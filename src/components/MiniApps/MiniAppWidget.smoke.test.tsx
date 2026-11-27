@@ -1556,6 +1556,7 @@ describe("value widgets", () => {
       kind: "slider",
       layout: LAYOUT,
       label: "Brightness",
+      name: "volume",
       targetArtifact: "configPath",
       min: 0,
       max: 100,
@@ -1580,11 +1581,35 @@ describe("value widgets", () => {
     expect(onArtifactChange).toHaveBeenCalledWith("configPath", "65");
   });
 
+  it("a self-storing slider writes into its own name", () => {
+    const onArtifactChange = vi.fn();
+    renderWidget(
+      sliderWidget({ name: "volume", targetArtifact: undefined }),
+      { artifactValues: { volume: "40" }, onArtifactChange },
+    );
+
+    const range = screen.getByLabelText("Brightness") as HTMLInputElement;
+    expect(range.value).toBe("40");
+
+    act(() => {
+      fireEvent.change(range, { target: { value: "65" } });
+    });
+    expect(onArtifactChange).toHaveBeenCalledWith("volume", "65");
+  });
+
   it("slider falls back to min when the artifact holds a non-numeric value", () => {
     renderWidget(sliderWidget(), { artifactValues: { configPath: "abc" } });
 
     expect((screen.getByLabelText("Brightness") as HTMLInputElement).value).toBe(
       "0",
+    );
+  });
+
+  it("slider defaults to max (100%) when no value is stored yet", () => {
+    renderWidget(sliderWidget(), {});
+
+    expect((screen.getByLabelText("Brightness") as HTMLInputElement).value).toBe(
+      "100",
     );
   });
 
@@ -1612,6 +1637,7 @@ describe("value widgets", () => {
       kind: "select",
       layout: LAYOUT,
       label: "Mode",
+      name: "modeChoice",
       targetArtifact: "configPath",
       options: [
         { value: "on", label: "Enabled" },
@@ -1636,6 +1662,21 @@ describe("value widgets", () => {
     });
     // Picking the "Enabled" row writes its explicit value, not its label.
     expect(onArtifactChange).toHaveBeenCalledWith("configPath", "on");
+  });
+
+  it("a self-storing select writes into its own name", () => {
+    const onArtifactChange = vi.fn();
+    renderWidget(
+      selectWidget({ name: "modeChoice", targetArtifact: undefined }),
+      { artifactValues: { modeChoice: "on" }, onArtifactChange },
+    );
+
+    act(() => {
+      fireEvent.change(screen.getByLabelText("Mode"), {
+        target: { value: "on" },
+      });
+    });
+    expect(onArtifactChange).toHaveBeenCalledWith("modeChoice", "on");
   });
 
   it("select falls back to the label when the option has no explicit value", () => {
@@ -1666,6 +1707,7 @@ describe("value widgets", () => {
       kind: "checklist",
       layout: LAYOUT,
       label: "Categories",
+      name: "tags",
       targetArtifact: "configPath",
       options: [
         { value: "cache", label: "Cache" },

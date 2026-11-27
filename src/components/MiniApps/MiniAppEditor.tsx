@@ -60,7 +60,7 @@ import {
     SaveIcon,
     UndoIcon
 } from "../icons";
-import { GRID_SIZE, MIN_PANEL_HEIGHT, MIN_PANEL_WIDTH, MIN_WIDGET_W, PaletteCoversAllKinds, ResizeHandle, WIDGET_KINDS, blankDraft, clamp, clampLayoutToPanel, clampWidgetsToPanel, fingerprintDraft, makeWidget, makeWidgetAt, makeWidgetId, minWidgetHeightFor, snap } from "./MiniAppEditor/constants";
+import { GRID_SIZE, MIN_PANEL_HEIGHT, MIN_PANEL_WIDTH, MIN_WIDGET_W, PaletteCoversAllKinds, ResizeHandle, WIDGET_KINDS, blankDraft, clamp, clampLayoutToPanel, clampWidgetsToPanel, fingerprintDraft, isPristineWidget, makeWidget, makeWidgetAt, makeWidgetId, minWidgetHeightFor, snap } from "./MiniAppEditor/constants";
 import { previewLabel, widgetKindGlyph } from "./MiniAppEditor/forms";
 import { PropertiesPanel } from "./MiniAppEditor/properties";
 import { MiniAppMetaModal } from "./MiniAppMetaModal";
@@ -633,10 +633,25 @@ export function MiniAppEditor(): ReactElement | null {
 
   // Deleting a widget throws away a whole configured action / status / mapping
   // block and there is no undo, so both delete affordances (the canvas `×` and
-  // the properties-panel danger button) route through a confirm.
-  const requestRemoveWidget = (id: string): void => {
-    setPendingDeleteId(id);
-  };
+  // the properties-panel danger button) route through a confirm — except a
+  // PRISTINE widget (freshly added, nothing configured, position ignored),
+  // which has nothing to lose and is removed immediately.
+  const requestRemoveWidget = useCallback(
+    (id: string): void => {
+      const widget = draft.widgets.find((w) => w.id === id);
+      if (widget !== undefined && isPristineWidget(widget)) {
+        pushHistory();
+        setDraft((d) => ({
+          ...d,
+          widgets: d.widgets.filter((w) => w.id !== id),
+        }));
+        setSelectedWidgetId((cur) => (cur === id ? null : cur));
+        return;
+      }
+      setPendingDeleteId(id);
+    },
+    [draft.widgets, pushHistory],
+  );
 
   const confirmRemoveWidget = (): void => {
     const id = pendingDeleteId;
@@ -1035,6 +1050,7 @@ export function MiniAppEditor(): ReactElement | null {
     handleRedo,
     duplicateSelectedWidget,
     nudgeSelectedWidget,
+    requestRemoveWidget,
   ]);
 
   // Hover text for the issue-count plaque: every problem in reading order,

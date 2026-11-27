@@ -82,7 +82,10 @@ export function makeWidget(kind: MiniAppWidget["kind"]): MiniAppWidget {
         name: "",
         label: "",
         value: "",
-        variant: "path",
+        // Default to "text", not "path": an artifact is a named VARIABLE, and
+        // a fresh widget must not look like a file picker. Authors switch to
+        // the "path" variant explicitly when they need Browse/Open.
+        variant: "text",
       };
     case "text":
       return {
@@ -100,7 +103,10 @@ export function makeWidget(kind: MiniAppWidget["kind"]): MiniAppWidget {
         kind: "slider",
         layout: { x: 16, y: 16, w: 180, h: 48 },
         label: "",
-        targetArtifact: "",
+      // Own-variable storage by default: a fresh slider holds its value under
+      // this name (init = max, i.e. "100%") with no artifact widget needed.
+      name: "value",
+      // `targetArtifact` omitted — projection into an artifact is opt-in.
         min: 0,
         max: 100,
         step: 1,
@@ -112,7 +118,8 @@ export function makeWidget(kind: MiniAppWidget["kind"]): MiniAppWidget {
         kind: "select",
         layout: { x: 16, y: 16, w: 180, h: 48 },
         label: "",
-        targetArtifact: "",
+        name: "choice",
+        // `targetArtifact` omitted — own storage by default (see slider).
         // One blank row so the author immediately sees the option inputs
         // (validation flags it until a label is typed).
         options: [{ value: "", label: "" }],
@@ -123,7 +130,8 @@ export function makeWidget(kind: MiniAppWidget["kind"]): MiniAppWidget {
         kind: "checklist",
         layout: { x: 16, y: 16, w: 180, h: 56 },
         label: "",
-        targetArtifact: "",
+        name: "tags",
+        // `targetArtifact` omitted — own storage by default (see slider).
         options: [{ value: "", label: "" }],
       };
     case "gauge":
@@ -201,6 +209,40 @@ export function makeWidgetAt(
       y: Math.max(0, snap(y)),
     },
   };
+}
+
+/** Deterministic JSON (object keys sorted), used only for structural widget
+ *  comparison: drafts deserialized from SQLite may carry keys in a different
+ *  order than the literals `makeWidget` builds. */
+function stableStringify(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map(stableStringify).join(",")}]`;
+  }
+  if (value !== null && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>).sort(
+      ([a], [b]) => (a < b ? -1 : a > b ? 1 : 0),
+    );
+    return `{${entries
+      .map(([k, v]) => `${JSON.stringify(k)}:${stableStringify(v)}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+/** True while a widget still matches its freshly-created default (position
+ *  ignored — drop placement is not user content). Such a widget carries no
+ *  configured action / source / mapping, so deleting it needs no confirm. */
+export function isPristineWidget(widget: MiniAppWidget): boolean {
+  const withoutPlacement = (w: MiniAppWidget): Record<string, unknown> => {
+    const clone = structuredClone(w) as unknown as Record<string, unknown>;
+    delete clone.id;
+    delete clone.layout;
+    return clone;
+  };
+  return (
+    stableStringify(withoutPlacement(widget)) ===
+    stableStringify(withoutPlacement(makeWidget(widget.kind)))
+  );
 }
 export function blankDraft(): MiniApp {
   const ts = new Date().toISOString();

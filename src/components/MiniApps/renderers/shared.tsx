@@ -398,14 +398,16 @@ export function sliderDecimals(step: number): number {
   return Math.min(text.length - dot - 1, 6);
 }
 
-/** Current numeric slider position from the stored value: non-numeric falls
- *  back to `min`; out-of-range is clamped. */
+/** Current numeric slider position from the stored value. A MISSING value
+ *  (empty / no artifact yet) defaults to `max` — a fresh slider reads as
+ *  "100%" of its range rather than 0. A non-numeric stored value falls back
+ *  to `min`; out-of-range is clamped. */
 export function sliderPosition(
   stored: string | undefined,
   min: number,
   max: number,
 ): number {
-  if (stored === undefined || stored.trim() === "") return min;
+  if (stored === undefined || stored.trim() === "") return max;
   const parsed = Number.parseFloat(stored);
   if (!Number.isFinite(parsed)) return min;
   return Math.min(Math.max(parsed, min), max);

@@ -865,7 +865,8 @@ mod sqlite_integration_tests {
                 h: 48.0,
             },
             label: "Brightness".into(),
-            target_artifact: "brightness".into(),
+            name: "brightnessLevel".into(),
+            target_artifact: Some("brightness".into()),
             min: 10.0,
             max: 100.0,
             step: 5.0,
@@ -890,7 +891,8 @@ mod sqlite_integration_tests {
                 h: 48.0,
             },
             label: "Volume".into(),
-            target_artifact: "volume".into(),
+            name: "volume".into(),
+            target_artifact: None,
             min: 0.0,
             max: 100.0,
             step: 1.0,
@@ -898,6 +900,8 @@ mod sqlite_integration_tests {
         };
         let json = serde_json::to_value(&bare).unwrap();
         assert!(json.get("unit").is_none());
+        // A self-storing slider omits the projection target on the wire.
+        assert!(json.get("targetArtifact").is_none());
 
         let select = MiniAppWidgetRecord::Select {
             id: "sel1".into(),
@@ -908,7 +912,8 @@ mod sqlite_integration_tests {
                 h: 48.0,
             },
             label: "Mode".into(),
-            target_artifact: "mode".into(),
+            name: "modeChoice".into(),
+            target_artifact: Some("mode".into()),
             options: vec![
                 MiniAppOptionRecord {
                     value: "on".into(),
@@ -938,7 +943,8 @@ mod sqlite_integration_tests {
                 h: 56.0,
             },
             label: "Categories".into(),
-            target_artifact: "categories".into(),
+            name: "categories".into(),
+            target_artifact: Some("categories".into()),
             options: vec![MiniAppOptionRecord {
                 value: "cache".into(),
                 label: "Package cache".into(),
@@ -975,11 +981,12 @@ mod sqlite_integration_tests {
     /// instead of silently shrinking the panel.
     #[test]
     fn decode_fails_on_corrupt_known_kind() {
-        // A `slider` missing its required `targetArtifact` is corrupt known
-        // data, not forward data.
+        // A `slider` missing its required `min` is corrupt known data, not
+        // forward data (`targetArtifact` and `name` are optional/defaulted
+        // since sliders gained self-storage).
         let json = r#"[
             { "kind": "slider", "id": "s1", "layout": { "x": 0, "y": 0, "w": 100, "h": 40 },
-              "label": "Brightness", "min": 0, "max": 100, "step": 1 }
+              "label": "Brightness", "max": 100, "step": 1 }
         ]"#;
         let err = decode_widgets_json(json).unwrap_err();
         assert!(err.contains("decode widgets_json"));
