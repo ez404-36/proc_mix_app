@@ -1,7 +1,7 @@
 // Tests for the read-only CommandView modal: it surfaces the command's name,
-// timeout, script, and variables, and wires the Edit / Run / Close footer
-// callbacks plus Esc / backdrop dismissal. No reactflow here (unlike
-// WorkflowView), so no canvas mock is needed.
+// timeout, script, and variables, and wires the header Close X, the footer
+// Edit / Run / Delete actions, plus Esc / backdrop dismissal. No reactflow
+// here (unlike WorkflowView), so no canvas mock is needed.
 
 import { describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
@@ -87,10 +87,11 @@ describe("CommandView", () => {
     expect(screen.getByText("Prompt at runtime")).toBeTruthy();
   });
 
-  it("fires onEdit / onRun / onClose from the footer buttons", () => {
+  it("fires onClose from the header X and onEdit / onRun / onDelete from the footer", () => {
     const onEdit = vi.fn();
     const onRun = vi.fn();
     const onClose = vi.fn();
+    const onDelete = vi.fn();
     const cmd = makeCommand();
     render(
       <CommandView
@@ -98,9 +99,14 @@ describe("CommandView", () => {
         onClose={onClose}
         onEdit={onEdit}
         onRun={onRun}
-        onDelete={vi.fn()}
+        onDelete={onDelete}
       />,
     );
+
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
 
     act(() => {
       fireEvent.click(screen.getByRole("button", { name: "Edit" }));
@@ -113,9 +119,9 @@ describe("CommandView", () => {
     expect(onRun).toHaveBeenCalledWith(cmd);
 
     act(() => {
-      fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     });
-    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onDelete).toHaveBeenCalledWith(cmd);
   });
 
   it("does NOT close on Esc, but closes on backdrop click", () => {

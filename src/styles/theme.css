@@ -7116,10 +7116,10 @@ input[type="number"]::-webkit-inner-spin-button {
   overflow: hidden;
 }
 
-/* Delete icon button in the top-right corner of view modals (CommandView,
+/* Close icon button in the top-right corner of view modals (CommandView,
    WorkflowView, ScheduleView). `margin-left: auto` pushes it to the end of
    the flex row regardless of how many meta chips appear before it. */
-.view-header-delete {
+.view-header-close {
   margin-left: auto;
   flex-shrink: 0;
 }

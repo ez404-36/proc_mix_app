@@ -27,7 +27,8 @@ interface WorkflowViewProps {
 }
 
 /**
- * Read-only preview of a workflow, opened by double-clicking a Library card.
+ * Read-only preview of a workflow, opened by a Library card's "View" button
+ * or the context menu (double-clicking a card now runs it).
  * Mirrors the app's portal-modal mechanics (`ConfirmDialog` / `WorkflowMetaModal`):
  * `createPortal` to `document.body`, `.command-form__backdrop` that closes on
  * outside click, Esc closes, `aria-modal`, initial focus on the primary action.
@@ -35,8 +36,7 @@ interface WorkflowViewProps {
  * The body is the SAME reactflow canvas the editor renders (via
  * {@link WorkflowPreviewCanvas}) so a preview looks identical to editing — but
  * fully read-only: no dragging, no add/remove of nodes or edges, no palette or
- * toolbar. Editing starts only from the "Edit" button here: a casual
- * double-click inspects first, an explicit Edit dives into the editor.
+ * toolbar. Editing starts only from the "Edit" button here.
  */
 export function WorkflowView({
   workflow,
@@ -88,12 +88,12 @@ export function WorkflowView({
           </div>
           <button
             type="button"
-            className="btn btn--icon btn--danger view-header-delete"
-            aria-label={t("common.delete")}
-            title={t("common.delete")}
-            onClick={() => onDelete(workflow)}
+            className="btn btn--icon view-header-close"
+            aria-label={t("common.close")}
+            title={t("common.close")}
+            onClick={onClose}
           >
-            <TrashIcon />
+            <CancelIcon />
           </button>
         </div>
 
@@ -114,13 +114,11 @@ export function WorkflowView({
         <div className="command-form__actions">
           <button
             type="button"
-            className="btn command-form__action command-form__action--cancel"
-            onClick={onClose}
+            className="btn command-form__action command-form__action--delete"
+            onClick={() => onDelete(workflow)}
           >
-            <span className="command-form__action-icon--cancel">
-              <CancelIcon />
-            </span>
-            {t("common.close")}
+            <TrashIcon />
+            {t("common.delete")}
           </button>
           <button
             type="button"

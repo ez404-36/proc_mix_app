@@ -32,15 +32,15 @@ function formatTime(iso: string | undefined): string | null {
 }
 
 /**
- * Read-only preview of a schedule, opened by double-clicking a Library card or
- * its "View" button. Mirrors the app's portal-modal mechanics
+ * Read-only preview of a schedule, opened by a Library card's "View" button
+ * or the context menu (double-clicking a card now runs it). Mirrors the
+ * app's portal-modal mechanics
  * (`WorkflowView` / `ConfirmDialog`): `createPortal` to `document.body`, a
  * `.command-form__backdrop` that closes on outside click, Esc closes,
  * `aria-modal`, initial focus on the primary action.
  *
- * Editing / running start only from the explicit buttons here: a casual
- * double-click inspects first; "Run now" fires the target out of band without
- * shifting the cron timing.
+ * Editing / running start only from the explicit buttons here; "Run now"
+ * fires the target out of band without shifting the cron timing.
  */
 export function ScheduleView({
   schedule,
@@ -147,12 +147,12 @@ export function ScheduleView({
           </div>
           <button
             type="button"
-            className="btn btn--icon btn--danger view-header-delete"
-            aria-label={t("common.delete")}
-            title={t("common.delete")}
-            onClick={() => onDelete(schedule)}
+            className="btn btn--icon view-header-close"
+            aria-label={t("common.close")}
+            title={t("common.close")}
+            onClick={onClose}
           >
-            <TrashIcon />
+            <CancelIcon />
           </button>
         </div>
 
@@ -263,13 +263,11 @@ export function ScheduleView({
         <div className="command-form__actions">
           <button
             type="button"
-            className="btn command-form__action command-form__action--cancel"
-            onClick={onClose}
+            className="btn command-form__action command-form__action--delete"
+            onClick={() => onDelete(schedule)}
           >
-            <span className="command-form__action-icon--cancel">
-              <CancelIcon />
-            </span>
-            {t("common.close")}
+            <TrashIcon />
+            {t("common.delete")}
           </button>
           <button
             type="button"
