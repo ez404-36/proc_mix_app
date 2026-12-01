@@ -42,6 +42,19 @@ fn init_tracing() {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Under a Wayland session the GTK3/WebKitGTK frame pipeline intermittently
+    // STOPS PRESENTING FRAMES: the web process keeps running (JS executes, DOM
+    // updates, every module loads) but the window freezes on a white screen or
+    // a stale frame, plus spurious `gtk_widget_get_scale_factor` GTK-CRITICALs
+    // at window open. The X11 backend (XWayland) has none of these symptoms —
+    // verified on AMD Phoenix1, WebKitGTK 2.52.6 (2026-11-30 debugging
+    // session). Must run before GTK opens its display. Linux-only; respects a
+    // user-provided value (e.g. GDK_BACKEND=wayland to test the Wayland path).
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("GDK_BACKEND").is_none() {
+        std::env::set_var("GDK_BACKEND", "x11");
+    }
+
     // Load `app/.env` (if present) before anything reads the environment, so
     // local-dev overrides like PROCMIX_PLUGIN_CATALOG take effect. Best-effort:
     // a missing `.env` is normal and not an error. `.env` is gitignored;
