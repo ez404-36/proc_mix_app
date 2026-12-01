@@ -42,7 +42,206 @@
         }
       })();
     </script>
-    <div id="root"></div>
+    <!--
+      Static boot loader inside #root: paints the moment the window opens and
+      is wiped automatically when React mounts into the same container. It
+      covers the gap before any JS runs — seconds under `tauri dev`, where the
+      whole ES module graph is served/transformed on demand by the vite dev
+      server (release builds load near-instantly). Styles are inline because
+      theme.css arrives via the JS import graph and is not yet applied during
+      this window; tokens are used with neutral fallbacks so the spinner is
+      visible pre-CSS and switches to the themed palette once loaded.
+    -->
+    <style>
+      .boot-loader {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        /* Painted before theme.css arrives (it ships via the JS import
+           graph), so the token vars fall back to literal mirrors of the
+           light/dark `--color-bg` values; the [data-theme="dark"] override
+           keeps a dark-theme user from seeing a white flash while loading. */
+        background: var(--color-bg, #ffffff);
+        font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      }
+
+      [data-theme="dark"] .boot-loader {
+        background: var(--color-bg, #0f172a);
+      }
+
+      .boot-loader__spinner {
+        width: 28px;
+        height: 28px;
+        border-radius: 50%;
+        border: 3px solid var(--color-border, rgba(100, 116, 139, 0.25));
+        border-top-color: var(--color-primary, #2563eb);
+        animation: boot-loader-spin 0.8s linear infinite;
+      }
+
+      .boot-loader__stage {
+        margin: 0;
+        font-size: 13px;
+        color: var(--color-text-muted, #64748b);
+      }
+
+      .boot-loader__time {
+        margin: 0;
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+        color: var(--color-text-muted, #94a3b8);
+      }
+
+      @keyframes boot-loader-spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+    </style>
+    <div id="root">
+      <div class="boot-loader" role="status">
+        <div class="boot-loader__spinner"></div>
+        <p class="boot-loader__stage"></p>
+        <p class="boot-loader__time"></p>
+      </div>
+    </div>
+    <!--
+      Boot progress — a CLASSIC inline script so it runs during HTML parsing,
+      long before the deferred module graph below has finished loading (the
+      slow phase under `tauri dev`). Shows the current stage and elapsed
+      seconds; stages are advanced via `window.__miniappBootStage` by the
+      module entry once it finally executes. The interval self-cancels as soon
+      as React wipes the loader from #root. Language comes from the same
+      persisted `procmix-ui` store the theme bootstrap above reads (i18n is
+      not loaded yet, so labels are resolved manually).
+
+      Keep in sync with `index.html` — the main window carries the identical
+      loader for its own startup.
+    -->
+    <script>
+      (function () {
+        var stageEl = document.querySelector(".boot-loader__stage");
+        var timeEl = document.querySelector(".boot-loader__time");
+        if (!stageEl || !timeEl) return;
+
+        // Duplicate-document guard — see the twin comment in index.html:
+        // WebKitGTK can append a second copy of this body (second #root with
+        // a fresh fixed-position loader) onto the live page; that overlay
+        // would cover the working app forever. A non-first root is a
+        // duplicate — remove it and skip the timer.
+        var myRoot = stageEl.closest("#root");
+        var roots = document.querySelectorAll("#root");
+        if (myRoot && roots.length > 1 && roots[0] !== myRoot) {
+          myRoot.remove();
+          return;
+        }
+
+        var lang = "en";
+        try {
+          var stored = localStorage.getItem("procmix-ui");
+          if (stored) {
+            var parsed = JSON.parse(stored);
+            if (parsed && parsed.state && typeof parsed.state.language === "string") {
+              lang = parsed.state.language;
+            }
+          }
+        } catch (e) {
+          /* localStorage unavailable — fall back to English */
+        }
+
+        var labels =
+          lang === "ru"
+            ? {
+                modules: "Загрузка интерфейса…",
+                mount: "Запуск мини-приложения…",
+                unit: "с",
+                minute: "мин",
+                error: "Модули не загрузились",
+                errorHint: "Перезапустите npm run tauri dev",
+                crashPrefix: "Ошибка запуска",
+              }
+            : {
+                modules: "Loading interface…",
+                mount: "Starting mini-app…",
+                unit: "s",
+                minute: "min",
+                error: "Failed to load modules",
+                errorHint: "Restart npm run tauri dev",
+                crashPrefix: "Startup error",
+              };
+
+        var started = Date.now();
+        var stage = "modules";
+        var timer;
+
+        function render() {
+          if (!stageEl.isConnected) {
+            // React mounted and wiped the loader — stop ticking.
+            if (timer !== undefined) clearInterval(timer);
+            return;
+          }
+          // Late-arriving duplicate roots: keep only the first.
+          var extraRoots = document.querySelectorAll("#root");
+          while (extraRoots.length > 1) {
+            extraRoots[extraRoots.length - 1].remove();
+            extraRoots = document.querySelectorAll("#root");
+          }
+          stageEl.textContent = labels[stage];
+          var total = Math.floor((Date.now() - started) / 1000);
+          timeEl.textContent =
+            total < 60
+              ? total + " " + labels.unit
+              : Math.floor(total / 60) +
+                " " +
+                labels.minute +
+                " " +
+                (total % 60) +
+                " " +
+                labels.unit;
+        }
+
+        window.__bootStage = function (next) {
+          stage = next;
+          render();
+        };
+
+        // A module the entry chain needs failed to load (e.g. the vite dev
+        // server re-optimized dependencies mid-load and the page missed the
+        // reload). Without this the loader would spin forever; with it, the
+        // developer immediately sees WHY. Resource errors don't bubble — the
+        // capture-phase listener catches them; target.src narrows this to
+        // script/link/img failures (uncaught exceptions report target =
+        // window and are ignored — they can't block the module chain).
+        window.addEventListener(
+          "error",
+          function (e) {
+            var target = e.target;
+            if (!target || !stageEl.isConnected) return;
+            if (!target.src) {
+              // target === window: an UNCAUGHT EXCEPTION (e.g. thrown during
+              // the app's first React render — modules all loaded fine). Show
+              // the message itself so a stuck loader names its cause instead
+              // of spinning blindly.
+              if (timer !== undefined) clearInterval(timer);
+              var msg = String(e.message || "unknown");
+              stageEl.textContent = labels.crashPrefix;
+              timeEl.textContent = msg.length > 160 ? msg.slice(0, 160) + "…" : msg;
+              return;
+            }
+            if (timer !== undefined) clearInterval(timer);
+            stageEl.textContent = labels.error;
+            timeEl.textContent = labels.errorHint;
+          },
+          true,
+        );
+
+        timer = setInterval(render, 500);
+        render();
+      })();
+    </script>
     <script type="module" src="/src/miniapp-runner-main.tsx"></script>
   </body>
 </html>

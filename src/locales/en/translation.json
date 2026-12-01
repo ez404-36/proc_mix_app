@@ -26,6 +26,10 @@
     "search": "Search",
     "apply": "Apply"
   },
+  "appStartup": {
+    "errorTitle": "App failed to start",
+    "errorHint": "Restart ProcMix (npm run tauri dev)"
+  },
   "nav": {
     "home": "Home",
     "library": "Library",

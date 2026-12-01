@@ -16,9 +16,16 @@ import "@xterm/xterm/css/xterm.css";
 import "./styles/theme.css";
 import "./i18n";
 import App from "./App";
+import { AppErrorBoundary } from "./components/AppErrorBoundary";
 import { installContextMenuGuard } from "./utils/contextMenuGuard";
+import i18n from "./i18n";
 
 installContextMenuGuard();
+
+// The static boot loader in `index.html` has been on screen while this module
+// graph was loading (the slow phase under `tauri dev`); flip its label to the
+// mounting stage right before React replaces it. See `types/bootStage.d.ts`.
+window.__bootStage?.("mount");
 
 const rootElement = document.getElementById("root");
 if (!rootElement) {
@@ -27,6 +34,14 @@ if (!rootElement) {
 
 ReactDOM.createRoot(rootElement).render(
   <React.StrictMode>
-    <App />
+    <React.Suspense
+      fallback={
+        <div className="empty-state">{i18n.t("common.loading")}</div>
+      }
+    >
+      <AppErrorBoundary>
+        <App />
+      </AppErrorBoundary>
+    </React.Suspense>
   </React.StrictMode>,
 );

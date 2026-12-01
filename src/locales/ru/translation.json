@@ -26,6 +26,10 @@
     "search": "Поиск",
     "apply": "Применить"
   },
+  "appStartup": {
+    "errorTitle": "Ошибка запуска приложения",
+    "errorHint": "Перезапустите ProcMix (npm run tauri dev)"
+  },
   "nav": {
     "home": "Главная",
     "library": "Библиотека",
