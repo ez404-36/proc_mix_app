@@ -10833,39 +10833,18 @@ input[type="number"]::-webkit-inner-spin-button {
   font-size: 13px;
 }
 
-/* The select reuses the global `.input` chrome; only the geometry is
-   adjusted here so it fills the row under the label. */
-.miniapp-widget__select-input {
+/* The select widget hosts the app's own `Dropdown` (portal popup, themed
+   trigger) instead of a native `<select>` — the OS-drawn option popup cannot
+   follow the dark tokens. Only the geometry is adjusted: the trigger fills
+   the row under the label, matching the old native control's footprint. */
+.miniapp-widget__select .dropdown {
   width: 100%;
-  padding: 6px 10px;
-  font-size: 13px;
-  /* Paint the closed control with the app's own tokens. Native select
-     chrome is theme-locked by the webview (GTK palette on WebKitGTK), so it
-     cannot follow `--color-*` — appearance must go for the widget to match
-     the canonical `.dropdown__trigger` look in the dark theme. The POPUP
-     list stays native (themed by `color-scheme`). */
-  appearance: none;
-  -webkit-appearance: none;
-  padding-right: 28px;
 }
 
-.miniapp-widget__select-wrap {
-  position: relative;
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  flex: 1 1 auto;
-}
-
-.miniapp-widget__select-caret {
-  position: absolute;
-  right: 10px;
-  width: 0;
-  height: 0;
-  border-left: 5px solid transparent;
-  border-right: 5px solid transparent;
-  border-top: 6px solid var(--color-text-muted);
-  pointer-events: none;
+.miniapp-widget__select .dropdown__trigger,
+.miniapp-widget__select .dropdown__value {
+  width: 100%;
+  text-align: left;
 }
 
 /* Checklist rows: a wrapping flex list of checkbox + text pairs. The native
@@ -10921,15 +10900,67 @@ input[type="number"]::-webkit-inner-spin-button {
    SVG stretches to the available width; bars carry per-sample threshold
    colours via the `fill` attribute (runtime data, not a hardcoded class). */
 .miniapp-widget__sparkline {
+  /* Tooltip anchor: the tip is positioned against the whole ROW so it can
+     sit above the chart without being clipped by the scroll container. */
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
 }
 
-.miniapp-widget__sparkline-chart {
+/* The plot is the horizontal SCROLL WINDOW: it shows `visibleBars` samples
+   (1/visible of the track each); the track itself is wider whenever history
+   outgrows the window, so older samples are reachable by scrolling left.
+   A thin 4px scrollbar keeps the compact 32px chart readable. */
+.miniapp-widget__sparkline-plot {
   flex: 1 1 auto;
   min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-border) transparent;
+}
+
+.miniapp-widget__sparkline-plot::-webkit-scrollbar {
+  height: 4px;
+}
+
+.miniapp-widget__sparkline-plot::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.miniapp-widget__sparkline-plot::-webkit-scrollbar-thumb {
+  background: var(--color-border);
+  border-radius: 2px;
+}
+
+/* The scrolled content: width is set INLINE as a percentage of the visible
+   window ((total / visible) * 100) — genuinely dynamic per-widget data. */
+.miniapp-widget__sparkline-track {
   height: 32px;
+}
+
+.miniapp-widget__sparkline-chart {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.miniapp-widget__sparkline-tip {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  transform: translateX(-50%);
+  max-width: 100%;
+  padding: 2px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 2;
 }
 
 .miniapp-widget__sparkline-value {
@@ -10949,6 +10980,20 @@ input[type="number"]::-webkit-inner-spin-button {
 }
 
 .miniapp-widget--table .miniapp-widget__status {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* The log-viewer card mirrors the table contract: the ProbeShell wrapper
+   must fill the card (not size by content) so the log body's own
+   `flex: 1 + min-height: 0 + overflow-y: auto` actually engages and a
+   growing log SCROLLS inside the widget slot instead of spilling over the
+   neighbouring widgets (both directions — the base card centers overflow). */
+.miniapp-widget--log {
+  justify-content: stretch;
+}
+
+.miniapp-widget--log .miniapp-widget__status {
   flex: 1 1 auto;
   min-height: 0;
 }
@@ -11160,6 +11205,31 @@ input[type="number"]::-webkit-inner-spin-button {
   font-size: 10px;
   font-weight: 700;
   line-height: 1;
+}
+
+/* Finished-runs badge: BLINKS until the user opens the Console tab (the
+   count covers finished processes not seen yet — on the tab itself they
+   are visible live, so no blink there). The distinct run-colour skin sets
+   it apart from the steady running-count badge beside it. */
+.miniapp-runner__tab-badge--finished {
+  background: var(--app-color-run);
+  animation: miniapp-runner-badge-blink 1.1s ease-in-out infinite;
+}
+
+@keyframes miniapp-runner-badge-blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.3;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .miniapp-runner__tab-badge--finished {
+    animation: none;
+  }
 }
 
 /* Console tab body: per-process view — run chips on top, the selected

@@ -8,7 +8,8 @@ import { MiniAppTemplateDialog } from "./MiniAppTemplateDialog";
 function template(overrides: Partial<NewMiniAppInput> = {}): NewMiniAppInput {
   return {
     name: "System Info",
-    description: "Live uptime and CPU load with disk, memory, and system-details buttons",
+    description:
+      "Live dashboard: uptime, CPU and memory gauges with threshold alerting, a disk table, a process log, and a configurable system report",
     widgets: [],
     tags: [],
     favorite: false,
@@ -57,7 +58,9 @@ describe("MiniAppTemplateDialog", () => {
     renderDialog();
     expect(screen.getByText("System Info")).toBeTruthy();
     expect(
-      screen.getByText("Live uptime and CPU load with disk, memory, and system-details buttons"),
+      screen.getByText(
+        "Live dashboard: uptime, CPU and memory gauges with threshold alerting, a disk table, a process log, and a configurable system report",
+      ),
     ).toBeTruthy();
     expect(screen.getByText("OpenVPN3 Control Panel")).toBeTruthy();
     expect(screen.getByText("VPN")).toBeTruthy();
@@ -114,7 +117,9 @@ describe("MiniAppTemplateDialog", () => {
     });
     expect(screen.getByText("System Info")).toBeTruthy();
     expect(
-      screen.getByText("Live uptime and CPU load with disk, memory, and system-details buttons"),
+      screen.getByText(
+        "Live dashboard: uptime, CPU and memory gauges with threshold alerting, a disk table, a process log, and a configurable system report",
+      ),
     ).toBeTruthy();
     expect(screen.queryByText("raw literal")).toBeNull();
   });

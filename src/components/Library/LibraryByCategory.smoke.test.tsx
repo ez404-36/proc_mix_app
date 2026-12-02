@@ -33,7 +33,7 @@ vi.mock("../../utils/historyRepository", () => ({
 }));
 
 vi.mock("../../utils/miniappRepository", () => ({
-  listMiniAppsFromDb: vi.fn().mockResolvedValue([]),
+  listMiniAppsFromDb: vi.fn().mockResolvedValue({ miniapps: [], skipped: [] }),
   getMiniAppFromDb: vi.fn().mockResolvedValue(null),
   saveMiniAppInDb: vi.fn().mockResolvedValue(undefined),
   deleteMiniAppInDb: vi.fn().mockResolvedValue(undefined),
@@ -219,9 +219,10 @@ function stageFixture(): void {
 }
 
 async function renderInCategoriesMode(): Promise<void> {
-  vi.mocked(listMiniAppsFromDb).mockResolvedValue(
-    useMiniAppStore.getState().miniapps,
-  );
+  vi.mocked(listMiniAppsFromDb).mockResolvedValue({
+    miniapps: useMiniAppStore.getState().miniapps,
+    skipped: [],
+  });
   await act(async () => {
     render(
       <ContextMenuProvider>

@@ -177,6 +177,7 @@ export interface StatusRuleRecord {
  *  of a numeric mapping's colour bands. */
 export interface NumericThresholdRecord {
   from: number;
+  fromVariable?: string | null;
   color?: string | null;
 }
 
@@ -206,7 +207,6 @@ export interface StatusMappingRecord {
   rules?: StatusRuleRecord[] | null;
   numericThresholds?: NumericThresholdRecord[] | null;
 }
-
 /** Wire format matching the Rust `ToggleStatusRecord` (the toggle widget's
  * optional poll config). */
 export interface ToggleStatusRecord {
@@ -281,6 +281,9 @@ export interface MiniAppWidgetRecord {
   onAction?: MiniAppActionRecord | null;
   offAction?: MiniAppActionRecord | null;
   status?: ToggleStatusRecord | null;
+  // `toggle` only: widget ids whose polling pauses while the switch is not
+  // ON. Absent / null / empty on the wire → no poll control.
+  pausesPollingOf?: string[] | null;
   source?: StatusSourceRecord | null;
   intervalMs?: number;
   mapping?: StatusMappingRecord | null;
@@ -292,6 +295,10 @@ export interface MiniAppWidgetRecord {
   // artifact widget the value is written into) plus, per kind, the numeric
   // range (`slider`) or the option list (`select` / `checklist`).
   targetArtifact?: string;
+  // `slider` carries a number (initial position); `select` / `checklist`
+  // carry a string (initial choice / initial checks). Absent / null on the
+  // wire → the legacy default (slider at `max`, choices unselected).
+  defaultValue?: number | string | null;
   min?: number;
   max?: number;
   step?: number;
@@ -299,6 +306,9 @@ export interface MiniAppWidgetRecord {
   options?: MiniAppOptionRecord[];
   // `sparkline` only: how many recent values the session history keeps.
   historyDepth?: number;
+  // `sparkline` only: how many of the last samples fit the visible window
+  // (1..120, default 20); the rest scrolls horizontally.
+  visibleBars?: number | null;
   // `table` only: output columns, per-row actions, and the optional cell
   // delimiter (absent/null = split on whitespace).
   columns?: MiniAppTableColumnRecord[];
@@ -372,6 +382,30 @@ export interface MiniAppRecord {
   runCount: number;
   os?: string[] | null;
   panelSize?: PanelSizeRecord;
+}
+
+/**
+ * One mini-app row that exists in SQLite but could not be decoded by THIS
+ * build (mirrors the Rust `SkippedMiniAppRow` struct). The row is NOT
+ * deleted — the backend reports it so the UI can warn the user instead of
+ * silently hiding their data.
+ */
+export interface SkippedMiniAppRow {
+  id: string;
+  name: string;
+  /** The backend decode failure that caused the row to be skipped. */
+  error: string;
+}
+
+/**
+ * Wire format of the `list_miniapps` command result (mirrors the Rust
+ * `MiniAppListResult` struct). `miniapps` is already mapped to app-domain
+ * `MiniApp` objects by `listMiniAppsFromDb`; `skipped` rows stay raw so the
+ * caller can surface exactly what could not be loaded.
+ */
+export interface MiniAppListResult {
+  miniapps: MiniApp[];
+  skipped: SkippedMiniAppRow[];
 }
 
 function actionToRecord(a: MiniAppAction): MiniAppActionRecord {
@@ -545,6 +579,7 @@ function mappingToRecord(m: StatusMapping): StatusMappingRecord {
     numericThresholds: m.numericThresholds
       ? m.numericThresholds.map((threshold) => ({
           from: threshold.from,
+          fromVariable: undefToNull(threshold.fromVariable),
           color: undefToNull(threshold.color),
         }))
       : null,
@@ -561,6 +596,7 @@ function recordToMapping(r: StatusMappingRecord): StatusMapping {
           .filter((threshold) => Number.isFinite(threshold.from))
           .map((threshold) => ({
             from: threshold.from,
+            fromVariable: nullToUndef(threshold.fromVariable),
             color: nullToUndef(threshold.color),
           }))
       : undefined,
@@ -815,6 +851,10 @@ function widgetToRecord(w: MiniAppWidget): MiniAppWidgetRecord {
         onAction: actionToRecord(w.onAction),
         offAction: actionToRecord(w.offAction),
         status: w.status ? toggleStatusToRecord(w.status) : null,
+        pausesPollingOf:
+          w.pausesPollingOf !== undefined && w.pausesPollingOf.length > 0
+            ? w.pausesPollingOf
+            : null,
         style: w.style ? widgetStyleToRecord(w.style) : null,
       };
     case "status":
@@ -856,6 +896,7 @@ function widgetToRecord(w: MiniAppWidget): MiniAppWidgetRecord {
         label: w.label,
         name: w.name,
         targetArtifact: w.targetArtifact,
+        defaultValue: w.defaultValue ?? null,
         min: w.min,
         max: w.max,
         step: w.step,
@@ -870,6 +911,7 @@ function widgetToRecord(w: MiniAppWidget): MiniAppWidgetRecord {
         label: w.label,
         name: w.name,
         targetArtifact: w.targetArtifact,
+        defaultValue: w.defaultValue ?? null,
         options: w.options.map((option) => ({
           value: option.value,
           label: option.label,
@@ -898,6 +940,7 @@ function widgetToRecord(w: MiniAppWidget): MiniAppWidgetRecord {
         intervalMs: w.intervalMs,
         mapping: mappingToRecord(w.mapping),
         historyDepth: w.historyDepth,
+        visibleBars: w.visibleBars ?? null,
         unit: undefToNull(w.unit),
       };
     case "table":
@@ -963,6 +1006,10 @@ function recordToWidget(r: MiniAppWidgetRecord): MiniAppWidget {
           ? recordToAction(r.offAction)
           : { kind: "commandRef", commandId: "" },
         status: r.status ? recordToToggleStatus(r.status) : undefined,
+        pausesPollingOf:
+          Array.isArray(r.pausesPollingOf) && r.pausesPollingOf.length > 0
+            ? r.pausesPollingOf.filter((id) => typeof id === "string")
+            : undefined,
         style: recordToWidgetStyle(r.style),
       };
     case "status":
@@ -1009,6 +1056,10 @@ function recordToWidget(r: MiniAppWidgetRecord): MiniAppWidget {
         label: r.label,
         name: r.name ?? "",
         targetArtifact: r.targetArtifact ?? "",
+        defaultValue:
+          typeof r.defaultValue === "number" && Number.isFinite(r.defaultValue)
+            ? r.defaultValue
+            : undefined,
         min: finiteOr(r.min, 0),
         max: finiteOr(r.max, 100),
         step: finiteOr(r.step, 1),
@@ -1023,6 +1074,8 @@ function recordToWidget(r: MiniAppWidgetRecord): MiniAppWidget {
         label: r.label,
         name: r.name ?? "",
         targetArtifact: r.targetArtifact ?? "",
+        defaultValue:
+          typeof r.defaultValue === "string" ? r.defaultValue : undefined,
         options: (r.options ?? []).map((option) => ({
           value: option.value,
           label: option.label,
@@ -1055,6 +1108,10 @@ function recordToWidget(r: MiniAppWidgetRecord): MiniAppWidget {
         intervalMs: r.intervalMs ?? 0,
         mapping: r.mapping ? recordToMapping(r.mapping) : { mode: "numeric" },
         historyDepth: finiteOr(r.historyDepth, 30),
+        visibleBars:
+          typeof r.visibleBars === "number" && Number.isFinite(r.visibleBars)
+            ? r.visibleBars
+            : undefined,
         unit: nullToUndef(r.unit),
       };
     case "table":
@@ -1189,10 +1246,20 @@ export function recordToMiniApp(r: MiniAppRecord): MiniApp {
   };
 }
 
-/** Load every persisted mini-app from SQLite, oldest first. */
-export async function listMiniAppsFromDb(): Promise<MiniApp[]> {
-  const records = await invoke<MiniAppRecord[]>("list_miniapps");
-  return records.map(recordToMiniApp);
+/**
+ * Load every persisted mini-app from SQLite, oldest first, plus the rows
+ * this build could not decode (mirrors the Rust `list_all_detailed`): the
+ * store warns about `skipped` rows instead of silently hiding them.
+ */
+export async function listMiniAppsFromDb(): Promise<MiniAppListResult> {
+  const result = await invoke<{
+    miniapps: MiniAppRecord[];
+    skipped: SkippedMiniAppRow[];
+  }>("list_miniapps");
+  return {
+    miniapps: result.miniapps.map(recordToMiniApp),
+    skipped: result.skipped,
+  };
 }
 
 /** Fetch a single mini-app by id, or `null` when it does not exist. */

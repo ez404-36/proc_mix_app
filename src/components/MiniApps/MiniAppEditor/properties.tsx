@@ -12,6 +12,12 @@ import {
 import { DropdownOption } from "../../Dropdown";
 import { CopyIcon, TrashIcon } from "../../icons";
 import { clampLayoutToPanel, clampWidgetsToPanel, collectArtifactNames } from "./constants";
+import { widgetDefaultValues } from "../../../utils/miniappValueDefaults";
+import {
+  collectVariableRefs,
+  renameVariableRef,
+} from "../../../utils/miniappRefs";
+import { ARTIFACT_NAME_PATTERN } from "../../../utils/miniappInlineCommand";
 import { CollapsibleSection, FieldHint, NumberField } from "./fields";
 import { WidgetForm, widgetKindGlyph } from "./forms";
 
@@ -61,6 +67,15 @@ export function PropertiesPanel({
     [draft.widgets],
   );
 
+  // Initial `${name}` values (artifacts + value-widget defaults) for the
+  // probe tester: a probe referencing `${threshold}` must behave in the
+  // editor the way it will in the runner — same substitution channel,
+  // same resolution (`utils/miniappValueDefaults`).
+  const probeValues = useMemo(
+    () => widgetDefaultValues(draft.widgets),
+    [draft.widgets],
+  );
+
   // Only the selected widget's issues reach its sub-form.
   const widgetIssues = useMemo(
     () =>
@@ -76,6 +91,43 @@ export function PropertiesPanel({
   // select, checklist). Kinds without a name render nothing here.
   const nameField = useMemo(() => {
     if (selectedWidget === null) return null;
+    // Rename flow: a VALID new name atomically rewrites every `${old}`
+    // reference across the panel (one history step, coalesced per
+    // keystroke by the shared history key) so consumers can never be
+    // orphaned. An invalid / projected / cleared name falls back to the
+    // plain per-widget update — the validator then surfaces whatever
+    // unknown references the partial rename leaves behind.
+    const rename = (oldName: string, name: string): void => {
+      const projected =
+        (selectedWidget.kind === "slider" ||
+          selectedWidget.kind === "select" ||
+          selectedWidget.kind === "checklist") &&
+        (selectedWidget.targetArtifact ?? "").trim() !== "";
+      if (
+        name !== "" &&
+        ARTIFACT_NAME_PATTERN.test(name) &&
+        !projected &&
+        oldName !== "" &&
+        oldName !== name
+      ) {
+        onUpdateDraft(
+          { widgets: renameVariableRef(draft.widgets, selectedWidget.id, name) },
+          `rename:${selectedWidget.id}`,
+        );
+        return;
+      }
+      onUpdateWidget(
+        selectedWidget.id,
+        (w) =>
+          w.kind === "artifact" ||
+          w.kind === "slider" ||
+          w.kind === "select" ||
+          w.kind === "checklist"
+            ? { ...w, name }
+            : w,
+        "widgetName",
+      );
+    };
     switch (selectedWidget.kind) {
       case "artifact":
         return {
@@ -83,12 +135,7 @@ export function PropertiesPanel({
           issueField: FIELD_ARTIFACT_NAME,
           historyKey: `artifactName:${selectedWidget.id}`,
           projected: false,
-          onChange: (name: string) =>
-            onUpdateWidget(
-              selectedWidget.id,
-              (w) => (w.kind === "artifact" ? { ...w, name } : w),
-              `artifactName:${selectedWidget.id}`,
-            ),
+          onChange: (name: string) => rename(selectedWidget.name, name),
         };
       case "slider":
         return {
@@ -96,12 +143,7 @@ export function PropertiesPanel({
           issueField: FIELD_SLIDER_NAME,
           historyKey: `sliderName:${selectedWidget.id}`,
           projected: (selectedWidget.targetArtifact ?? "").trim() !== "",
-          onChange: (name: string) =>
-            onUpdateWidget(
-              selectedWidget.id,
-              (w) => (w.kind === "slider" ? { ...w, name } : w),
-              `sliderName:${selectedWidget.id}`,
-            ),
+          onChange: (name: string) => rename(selectedWidget.name, name),
         };
       case "select":
       case "checklist":
@@ -110,20 +152,12 @@ export function PropertiesPanel({
           issueField: FIELD_VALUE_NAME,
           historyKey: `valueName:${selectedWidget.id}`,
           projected: (selectedWidget.targetArtifact ?? "").trim() !== "",
-          onChange: (name: string) =>
-            onUpdateWidget(
-              selectedWidget.id,
-              (w) =>
-                w.kind === "select" || w.kind === "checklist"
-                  ? { ...w, name }
-                  : w,
-              `valueName:${selectedWidget.id}`,
-            ),
+          onChange: (name: string) => rename(selectedWidget.name, name),
         };
       default:
         return null;
     }
-  }, [selectedWidget, onUpdateWidget]);
+  }, [selectedWidget, onUpdateWidget, onUpdateDraft, draft.widgets]);
   const nameIssue = useMemo(
     () =>
       selectedWidget === null || nameField === null
@@ -131,6 +165,22 @@ export function PropertiesPanel({
         : findIssue(widgetIssues, selectedWidget.id, nameField.issueField),
     [widgetIssues, selectedWidget, nameField],
   );
+  // The reverse index behind the rename: which OTHER widgets consume this
+  // variable (by name), rendered as a one-line "used by" hint under the
+  // name field. Empty for unreferenced names.
+  const usedBy = useMemo(() => {
+    if (selectedWidget === null || nameField === null) return [];
+    const name = nameField.value;
+    if (nameField.projected || name.trim() === "") return [];
+    const refs = collectVariableRefs(draft.widgets);
+    const consumers = new Map<string, MiniAppWidget>();
+    for (const ref of refs.get(name) ?? []) {
+      if (ref.widgetId === selectedWidget.id) continue;
+      const widget = draft.widgets.find((w) => w.id === ref.widgetId);
+      if (widget !== undefined) consumers.set(ref.widgetId, widget);
+    }
+    return [...consumers.values()];
+  }, [draft.widgets, selectedWidget, nameField]);
 
   if (selectedWidget === null) {
     return (
@@ -217,6 +267,18 @@ export function PropertiesPanel({
                   : t("miniapps.editor.artifactNameHint")
               }
             />
+            {usedBy.length > 0 ? (
+              <p className="form-hint">
+                {t("miniapps.editor.usedByHint", {
+                  count: usedBy.length,
+                  widgets: usedBy
+                    .map((widget) =>
+                      widget.label.trim() !== "" ? widget.label : widget.id,
+                    )
+                    .join(", "),
+                })}
+              </p>
+            ) : null}
           </div>
         ) : null}
 
@@ -268,6 +330,8 @@ export function PropertiesPanel({
               widget={selectedWidget}
               commandOptions={commandOptions}
               artifactNames={artifactNames}
+              probeValues={probeValues}
+              allWidgets={draft.widgets}
               issues={widgetIssues}
               onChange={onChangeWidget}
             />
@@ -294,6 +358,8 @@ export function PropertiesPanel({
               widget={selectedWidget}
               commandOptions={commandOptions}
               artifactNames={artifactNames}
+              probeValues={probeValues}
+              allWidgets={draft.widgets}
               issues={widgetIssues}
               onChange={onChangeWidget}
             />
@@ -307,6 +373,8 @@ export function PropertiesPanel({
               widget={selectedWidget}
               commandOptions={commandOptions}
               artifactNames={artifactNames}
+              probeValues={probeValues}
+              allWidgets={draft.widgets}
               issues={widgetIssues}
               onChange={onChangeWidget}
             />
@@ -323,6 +391,8 @@ export function PropertiesPanel({
               widget={selectedWidget}
               commandOptions={commandOptions}
               artifactNames={artifactNames}
+              probeValues={probeValues}
+              allWidgets={draft.widgets}
               issues={widgetIssues}
               onChange={onChangeWidget}
             />

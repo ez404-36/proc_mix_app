@@ -506,8 +506,13 @@
       "tabs": {
         "interface": "Interface",
         "console": "Console",
-        "runningCount": "{{count}} running"
-      }
+        "runningCount": "{{count}} running",
+        "finishedCount": "{{count}} finished"
+      },
+      "sparkline": {
+        "chartAria": "Value-over-time chart: hover to see each sample's time and value"
+      },
+      "notifyFailed": "Could not show the system notification: {{message}}. Check the notification daemon (try notify-send in a terminal) and Do Not Disturb."
     },
     "console": {
       "empty": "No output yet.",
@@ -605,7 +610,7 @@
       "intervalMs": "Poll interval (ms)",
       "intervalMsHint": "Minimum 1000 ms.",
       "testProbe": "Test probe now",
-      "testProbeHint": "Runs the source above once, right now, using no artifact values — a ${name} reference will show a normal error below, not crash.",
+      "testProbeHint": "Runs the source above once with the panel's initial artifact / value-widget values — the same substitution the runner performs.",
       "httpUrl": "URL",
       "httpUrlPlaceholder": "https://api.example.com/status",
       "httpMethod": "Method",
@@ -635,7 +640,9 @@
       },
       "sparkline": {
         "historyDepth": "History depth",
-        "historyDepthHint": "How many recent values to chart (2–120). The history is session-scoped — it resets when the panel closes."
+        "historyDepthHint": "How many recent values to chart (2–120). The history is session-scoped — it resets when the panel closes.",
+        "visibleBars": "Visible bars",
+        "visibleBarsHint": "How many of the last values fit on screen (1–120, default 20); older samples are reachable via horizontal scroll. Fresh samples stay pinned to the right edge until you scroll into history."
       },
       "logViewer": {
         "maxLines": "Buffer size (lines)",
@@ -659,6 +666,7 @@
         "addColumn": "Add column",
         "rowActions": "Row actions",
         "rowActionsHint": "Buttons shown on every row. Run as administrator is configured per action.",
+        "rowActionShellHint": "One script + shell runs on EVERY platform the panel targets — a bash script will not run on Windows. For a cross-platform panel keep the commands neutral or skip row actions entirely.",
         "rowActionLabel": "Button label",
         "rowActionLabelPlaceholder": "Kill",
         "rowActionScript": "Script",
@@ -702,6 +710,7 @@
       },
       "artifactName": "Name",
       "artifactNameHint": "Used as ${name} to reference this artifact's value in other fields",
+      "usedByHint": "Used by: {{widgets}}. Renaming updates every reference automatically.",
       "artifactNameInvalid": "Only English letters, numbers, and underscore (must start with a letter)",
       "value": "Value",
       "valuePlaceholder": "/etc/openvpn/client.ovpn",
@@ -723,6 +732,8 @@
         "min": "Min",
         "max": "Max",
         "step": "Step",
+        "defaultValue": "Initial value",
+        "defaultValueHint": "The thumb's starting position and the `${name}` value before the first interaction. Without an explicit value — the max.",
         "unit": "Unit",
         "unitPlaceholder": "%",
         "rangeHint": "Min must be less than max. Whole numbers in the editor; imported panels may carry fractional values.",
@@ -730,6 +741,15 @@
       },
       "options": "Options",
       "optionsHint": "The label is what the user sees; the value (if set) is written to the artifact. An empty value falls back to the label.",
+      "choice": {
+        "defaultValue": "Initial choice",
+        "defaultNone": "— (unselected)",
+        "defaultValueHint": "The option selected when the panel opens. Must equal one option's runtime value."
+      },
+      "checklist": {
+        "defaultChecks": "Initially checked",
+        "defaultChecksHint": "Check the options enabled when the panel opens. Each must equal one option's runtime value."
+      },
       "optionLabel": "Label",
       "optionLabelPlaceholder": "Enabled",
       "optionValue": "Value",
@@ -739,6 +759,7 @@
       "thresholds": "Colour bands",
       "thresholdsEmpty": "No bands yet. Add one to colour values by range.",
       "thresholdFrom": "From",
+      "thresholdFromVariable": "Variable (optional)",
       "addThreshold": "Add band",
       "removeThreshold": "Remove band",
       "valueUnit": "Unit",
@@ -774,6 +795,8 @@
       "styleVariantFill": "Fill",
       "styleVariantOutline": "Outline",
       "onValue": "\"On\" value",
+      "pauseTargets": "Pause polling while off",
+      "pauseTargetsHint": "While the switch is not ON, the checked widgets stop polling (their last value freezes) and resume when it flips back.",
       "onValuePlaceholder": "connected",
       "onValueHint": "The status value that means the toggle is ON. Matched against the raw probe value and its mapped label (case-insensitive). Leave empty to fall back to \"the probe succeeded\".",
       "validation": {
@@ -808,8 +831,17 @@
         "sliderRange": "Min must be less than max.",
         "sliderStep": "Step must be a positive number.",
         "sliderStepRange": "Step must not exceed the range (max − min).",
+        "sliderDefaultRange": "The initial value must be between {{min}} and {{max}}.",
+        "pauseTargetDuplicate": "Pause target {{name}} is listed twice.",
+        "pauseTargetSelf": "A toggle cannot pause itself.",
+        "pauseTargetUnknown": "The pause target does not exist on the panel.",
+        "pauseTargetKind": "The pause target must be a pollable widget (status, gauge, table, log).",
+        "selectDefaultInvalid": "The initial choice must equal one option's runtime value.",
+        "checklistDefaultInvalid": "Initially checked values must be a comma-separated subset of the option values.",
         "thresholdFromRequired": "Band {{index}} needs a number.",
+        "thresholdFromVariableUnknown": "Band {{index}}: the variable does not match any artifact or value widget on the panel.",
         "historyDepthRange": "History depth must be between {{min}} and {{max}}.",
+        "sparklineVisibleRange": "Visible bars must be a whole number from {{min}} to {{max}}.",
         "columnsRequired": "Add at least one column.",
         "columnNameRequired": "Column {{index}} needs a name.",
         "columnNameInvalid": "Column {{index}}'s name must start with a letter and use only English letters, numbers, and underscore.",
@@ -905,7 +937,7 @@
       },
       "systemInfo": {
         "name": "System Info",
-        "description": "Live uptime and CPU load with disk, memory, and system-details buttons"
+        "description": "Live dashboard: uptime, CPU and memory gauges with threshold alerting, a disk table, a process log, and a configurable system report"
       }
     },
     "fromTemplate": "From template",

@@ -19,7 +19,7 @@ import {
 import type { RenderResult } from "@testing-library/react";
 
 vi.mock("../../utils/miniappRepository", () => ({
-  listMiniAppsFromDb: vi.fn().mockResolvedValue([]),
+  listMiniAppsFromDb: vi.fn().mockResolvedValue({ miniapps: [], skipped: [] }),
   getMiniAppFromDb: vi.fn().mockResolvedValue(null),
   saveMiniAppInDb: vi.fn().mockResolvedValue(undefined),
   deleteMiniAppInDb: vi.fn().mockResolvedValue(undefined),

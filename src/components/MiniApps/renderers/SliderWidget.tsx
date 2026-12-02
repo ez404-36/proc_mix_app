@@ -1,5 +1,6 @@
 import { ArtifactContext, sliderDecimals, sliderPosition } from "./shared";
 import type { MiniAppWidget as WidgetSpec } from "../../../types";
+import { resolveSliderDefault } from "../../../utils/miniappValueDefaults";
 import { resolveArtifactValues } from "../../../utils/resolveArtifactValues";
 import type { CSSProperties, ReactElement } from "react";
 
@@ -21,7 +22,11 @@ export function SliderWidget({
   const storageKey =
     projectionTarget.trim() !== "" ? projectionTarget : widget.name;
   const stored = artifactValues[storageKey];
-  const position = sliderPosition(stored, widget.min, widget.max);
+  // An unset value falls back to the widget's RESOLVED default (explicit
+  // `defaultValue`, else the legacy max) — the same number the runner seeded
+  // `${name}` with, so the display can never disagree with a probe that
+  // references the slider before the user first drags it.
+  const position = sliderPosition(stored, widget.min, widget.max, resolveSliderDefault(widget));
   const decimals = sliderDecimals(widget.step);
   const resolvedLabel = resolveArtifactValues(
     widget.label,

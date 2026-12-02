@@ -115,11 +115,24 @@ export const useMiniAppStore = create<MiniAppState>()((set) => ({
   hydrated: false,
   hydrateFromDb: async () => {
     try {
-      const miniapps = await listMiniAppsFromDb();
+      const { miniapps, skipped } = await listMiniAppsFromDb();
       const favorites = miniapps.filter((m) => m.favorite).map((m) => m.id);
       set({ miniapps, favorites, hydrated: true });
+      if (skipped.length > 0) {
+        // Rows this build cannot decode stay on disk — the backend reports
+        // them instead of failing the whole list, so the user learns WHY
+        // some apps are missing rather than seeing a silently shorter list.
+        const names = skipped.map((s) => s.name).join(", ");
+        Message.warning(
+          `Some mini-apps could not be loaded: ${names} ` +
+            "(saved by a different ProcMix version; they are kept in the database)",
+        );
+      }
     } catch (err: unknown) {
       console.error("failed to hydrate mini-apps from db", err);
+      // Surface the failure — a silent empty tab looks exactly like "the
+      // user lost their data" (see the v0.16.7 blank-library incident).
+      Message.error("Failed to load mini-apps");
       // Still flip `hydrated` so the UI does not stay blank forever if the
       // first IPC call ever fails.
       set({ hydrated: true });

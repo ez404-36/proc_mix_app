@@ -152,13 +152,14 @@ export function CommandCard({
     });
   };
 
-  // Double-click anywhere on the card opens the read-only view modal. Inner
-  // controls (the favorite-toggle and the Run button) stopPropagation on
-  // their own click handlers so a quick double-click on those does NOT also
-  // open the view. We only need to handle the card-level double-click here.
+  // Double-click anywhere on the card runs the command — the tile's primary
+  // quick action. The read-only view stays explicit (View button / context
+  // menu). Inner controls (the favorite-toggle and the Run/View buttons)
+  // stopPropagation on their own click handlers so a quick double-click on
+  // those does NOT also trigger the card-level run.
   const handleDoubleClick = (e: ReactMouseEvent<HTMLDivElement>): void => {
     e.preventDefault();
-    onView(cmd);
+    void triggerCommandRun(cmd);
   };
 
   const handleFavoriteClick = (e: ReactMouseEvent<HTMLButtonElement>): void => {
@@ -350,7 +351,7 @@ export function WorkflowCard({
 
   const handleDoubleClick = (e: ReactMouseEvent<HTMLDivElement>): void => {
     e.preventDefault();
-    onView(workflow);
+    void triggerWorkflowRun(workflow);
   };
 
   const handleFavoriteClick = (e: ReactMouseEvent<HTMLButtonElement>): void => {
@@ -533,6 +534,15 @@ export function MiniAppCard({
     onRun(miniapp);
   };
 
+  // Double-click runs the mini-app (opens its standalone window) — the same
+  // guard as the Run button: an already-running window is focused by the
+  // backend, but the tile-level handler never even attempts a second call.
+  const handleDoubleClick = (e: ReactMouseEvent<HTMLDivElement>): void => {
+    e.preventDefault();
+    if (isRunning) return;
+    onRun(miniapp);
+  };
+
   const handleEditClick = (e: ReactMouseEvent<HTMLButtonElement>): void => {
     e.stopPropagation();
     onEdit(miniapp);
@@ -558,6 +568,7 @@ export function MiniAppCard({
     <div
       className={`list-tile list-tile--miniapp${compact ? " list-tile--compact" : ""}`}
       onContextMenu={handleContextMenu}
+      onDoubleClick={handleDoubleClick}
     >
       <div className="list-tile__head">
         <div className="list-tile__heading">
@@ -602,6 +613,7 @@ export function MiniAppCard({
             type="button"
             className={`btn btn--run${isRunning ? " is-running" : ""}`}
             onClick={handleRunClick}
+            onDoubleClick={(e) => e.stopPropagation()}
             disabled={isRunning}
           >
             {isRunning ? <SpinnerIcon /> : <RunIcon />}
@@ -610,7 +622,12 @@ export function MiniAppCard({
           {/* The outlined variant tints its glyph via the `btn--edit-icon`
               wrapper — a bare glyph renders in the neutral label colour, which
               defeats the point of the variant. */}
-          <button type="button" className="btn btn--edit" onClick={handleEditClick}>
+          <button
+            type="button"
+            className="btn btn--edit"
+            onClick={handleEditClick}
+            onDoubleClick={(e) => e.stopPropagation()}
+          >
             <span className="btn--edit-icon">
               <EditIcon />
             </span>

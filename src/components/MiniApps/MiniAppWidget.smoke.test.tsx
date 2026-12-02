@@ -1647,20 +1647,26 @@ describe("value widgets", () => {
     };
   }
 
-  it("select shows the stored option and writes its VALUE on pick", () => {
+  // The runner select hosts the app's own `Dropdown` (portal popup, themed
+  // trigger) instead of a native `<select>`: pick = open trigger, click the
+  // portal option row. The trigger BUTTON carries the aria-label.
+  function openSelectAndGetOptions(): HTMLElement[] {
+    fireEvent.click(screen.getByRole("button", { name: "Mode" }));
+    return screen.getAllByRole("option");
+  }
+
+  it("select writes the picked option's VALUE (not its label)", () => {
     const onArtifactChange = vi.fn();
     renderWidget(selectWidget(), {
-      artifactValues: { configPath: "on" },
+      // Start unselected — the Dropdown is a no-op when the picked value is
+      // already committed, so the pick must come from a different state.
+      artifactValues: { configPath: "" },
       onArtifactChange,
     });
 
-    const select = screen.getByLabelText("Mode") as HTMLSelectElement;
-    expect(select.value).toBe("on");
-
-    act(() => {
-      fireEvent.change(select, { target: { value: "on" } });
-    });
+    const options = openSelectAndGetOptions();
     // Picking the "Enabled" row writes its explicit value, not its label.
+    fireEvent.click(options.find((o) => o.textContent?.startsWith("Enabled"))!);
     expect(onArtifactChange).toHaveBeenCalledWith("configPath", "on");
   });
 
@@ -1668,14 +1674,11 @@ describe("value widgets", () => {
     const onArtifactChange = vi.fn();
     renderWidget(
       selectWidget({ name: "modeChoice", targetArtifact: undefined }),
-      { artifactValues: { modeChoice: "on" }, onArtifactChange },
+      { artifactValues: { modeChoice: "" }, onArtifactChange },
     );
 
-    act(() => {
-      fireEvent.change(screen.getByLabelText("Mode"), {
-        target: { value: "on" },
-      });
-    });
+    const options = openSelectAndGetOptions();
+    fireEvent.click(options.find((o) => o.textContent?.startsWith("Enabled"))!);
     expect(onArtifactChange).toHaveBeenCalledWith("modeChoice", "on");
   });
 
@@ -1686,17 +1689,17 @@ describe("value widgets", () => {
       onArtifactChange,
     });
 
-    act(() => {
-      const select = screen.getByLabelText("Mode") as HTMLSelectElement;
-      fireEvent.change(select, { target: { value: "Disabled" } });
-    });
+    const options = openSelectAndGetOptions();
+    fireEvent.click(options.find((o) => o.textContent?.startsWith("Disabled"))!);
     expect(onArtifactChange).toHaveBeenCalledWith("configPath", "Disabled");
   });
 
   it("select renders unselected when the stored value matches no option", () => {
     renderWidget(selectWidget(), { artifactValues: { configPath: "gone" } });
 
-    expect((screen.getByLabelText("Mode") as HTMLSelectElement).value).toBe("");
+    // The closed trigger shows the "—" unset placeholder for a stale value
+    // (plus the dropdown's decorative chevron).
+    expect(screen.getByRole("button", { name: "Mode" }).textContent).toContain("—");
   });
 
   function checklistWidget(

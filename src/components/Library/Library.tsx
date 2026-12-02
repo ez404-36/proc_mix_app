@@ -1042,7 +1042,7 @@ function MiniAppsTab(): ReactElement {
 }
 
 export function Library(): ReactElement {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const libraryTab = useUIStore((s) => s.libraryTab);
   const setLibraryTab = useUIStore((s) => s.setLibraryTab);
   const libraryDisplayMode = useUIStore((s) => s.libraryDisplayMode);
@@ -1175,7 +1175,11 @@ export function Library(): ReactElement {
       try {
         const detected = await getPlatform();
         const platform: Platform = detected === "unknown" ? "linux" : detected;
-        setTemplates(buildMiniAppSeedsForPlatform(platform));
+        // Templates are built in the CURRENT app language: widget labels are
+        // literal persisted text, so a Russian app yields a Russian panel.
+        setTemplates(
+          buildMiniAppSeedsForPlatform(platform, i18n.language),
+        );
         setTemplateDialogOpen(true);
       } catch (err: unknown) {
         // Platform detection is the only thing that can throw here; surface it

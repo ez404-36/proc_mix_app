@@ -1,5 +1,9 @@
 import { ArtifactContext, ProbeShell, resolveNumericTick, useProbeWidget } from "./shared";
-import { formatNumber, type StatusResult } from "../../../services/miniappStatusPoller";
+import {
+  formatNumber,
+  resolveNumericThresholdVariables,
+  type StatusResult,
+} from "../../../services/miniappStatusPoller";
 import type { MiniAppWidget as WidgetSpec } from "../../../types";
 import type { ReactElement } from "react";
 
@@ -22,7 +26,10 @@ export function GaugeWidget({
     : resolveNumericTick(
         probe.resolved,
         widget.mapping.mode === "numeric"
-          ? widget.mapping.numericThresholds
+          ? resolveNumericThresholdVariables(
+              widget.mapping.numericThresholds,
+              valuesMap,
+            )
           : undefined,
       );
   const range = widget.max - widget.min;

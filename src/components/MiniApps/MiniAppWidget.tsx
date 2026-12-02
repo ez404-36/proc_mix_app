@@ -131,6 +131,12 @@ export function MiniAppWidget({
           {...sharedContext}
         />
       );
+      // Like `--table` below: the log body must FILL the card's remaining
+      // height and scroll inside it. Without the modifier the ProbeShell
+      // wrapper is sized by content, so a growing log spills out of the
+      // widget slot over its neighbours (both directions — the card's
+      // `justify-content: center` centers the overflow).
+      cardModifier = " miniapp-widget--log";
       break;
     case "link":
       body = <LinkWidget widget={widget} {...sharedContext} />;

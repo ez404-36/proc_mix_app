@@ -18,7 +18,26 @@ use sqlx::Row;
 use crate::storage::DbPool;
 
 /// Return every mini-app in insertion order (oldest first).
+///
+/// Convenience wrapper over [`list_all_detailed`] that drops the skipped-row
+/// report. Rows that cannot be decoded by this build (e.g. persisted by a
+/// newer build with unknown widget kinds) are skipped, never fatal — see
+/// [`list_all_detailed`] for why.
 pub async fn list_all(pool: &DbPool) -> Result<Vec<MiniAppRecord>, String> {
+    Ok(list_all_detailed(pool).await?.miniapps)
+}
+
+/// List every mini-app in insertion order, reporting undecodable rows
+/// instead of failing the whole listing.
+///
+/// Historically a single unreadable row turned the ENTIRE `list` IPC into an
+/// error, and the renderer swallowed that error — so one mini-app saved with
+/// widget kinds unknown to this build (an older build reading a row written
+/// by a newer one) blanked out the whole library tab. Decode per row instead:
+/// decodable records come back in `miniapps`, and each unreadable row is
+/// reported in `skipped` (with its id/name and the decode error) while the
+/// row itself stays untouched in SQLite.
+pub async fn list_all_detailed(pool: &DbPool) -> Result<MiniAppListResult, String> {
     let rows = sqlx::query(
         "SELECT id, name, name_key, description, description_key, icon, widgets_json, tags_json, \
                 category_id, favorite, created_at, updated_at, last_run_at, run_count, os_json, \
@@ -30,7 +49,30 @@ pub async fn list_all(pool: &DbPool) -> Result<Vec<MiniAppRecord>, String> {
     .await
     .map_err(|e| format!("list_all: {e}"))?;
 
-    rows.into_iter().map(row_to_record).collect()
+    let mut result = MiniAppListResult::default();
+    for row in rows {
+        // Pull the identity columns BEFORE the full decode so a corrupt
+        // `widgets_json` still produces a useful per-row report.
+        let id = row
+            .try_get::<String, _>("id")
+            .unwrap_or_else(|_| "<unknown id>".into());
+        let name = row
+            .try_get::<String, _>("name")
+            .unwrap_or_else(|_| "<unknown name>".into());
+        match row_to_record(row) {
+            Ok(rec) => result.miniapps.push(rec),
+            Err(error) => {
+                tracing::warn!(
+                    miniapp_id = %id,
+                    miniapp_name = %name,
+                    %error,
+                    "miniapps: skipping undecodable row"
+                );
+                result.skipped.push(SkippedMiniAppRow { id, name, error });
+            }
+        }
+    }
+    Ok(result)
 }
 
 /// Return the mini-app with the given id, or `None` if it does not exist.

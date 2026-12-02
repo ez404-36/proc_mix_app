@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactElement } from "react";
 import { Message } from "@arco-design/web-react";
 import { useTranslation } from "react-i18next";
@@ -10,6 +10,7 @@ import {
   useMiniAppStatusPolling,
   type StatusWidgetConfig,
 } from "../../services/miniappStatusPoller";
+import { collectPausedWidgetIds } from "../../utils/miniappToggleState";
 import { ArrowLeftIcon } from "../icons";
 import { HoverTooltip } from "../HoverTooltip";
 import { MiniAppRunnerTabs } from "./MiniAppRunnerTabs";
@@ -17,6 +18,7 @@ import type { MiniAppRunnerTab } from "./MiniAppRunnerTabs";
 import { MiniAppWidget } from "./MiniAppWidget";
 import { renderIcon } from "../../utils/iconRenderer";
 import { resolveArtifactValues } from "../../utils/resolveArtifactValues";
+import { widgetDefaultValues } from "../../utils/miniappValueDefaults";
 import {
   collectArtifactSpecSources,
   mergeArtifactVariableSpecs,
@@ -124,12 +126,16 @@ function buildStatusConfigs(
   miniapp: MiniApp,
   variableValues: Readonly<Record<string, string>>,
   artifacts: ReadonlyArray<ArtifactSpecSource>,
+  isPaused: (widgetId: string) => boolean,
+  onNotifyError: (widgetId: string, detail: string) => void,
 ): StatusWidgetConfig[] {
   const configs: StatusWidgetConfig[] = [];
   for (const w of miniapp.widgets) {
     if (w.kind === "status") {
       configs.push({
         widgetId: w.id,
+        isPaused,
+        onNotifyError,
         source: withStatusArtifactVariableSpecs(w.source, artifacts),
         intervalMs:
           w.intervalMs > 0 ? w.intervalMs : DEFAULT_STATUS_INTERVAL_MS,
@@ -144,6 +150,8 @@ function buildStatusConfigs(
     } else if (w.kind === "toggle" && w.status !== undefined) {
       configs.push({
         widgetId: w.id,
+        isPaused,
+        onNotifyError,
         source: withStatusArtifactVariableSpecs(w.status.source, artifacts),
         intervalMs:
           (w.status.intervalMs ?? DEFAULT_STATUS_INTERVAL_MS) > 0
@@ -155,6 +163,8 @@ function buildStatusConfigs(
     } else if (w.kind === "gauge" || w.kind === "sparkline") {
       configs.push({
         widgetId: w.id,
+        isPaused,
+        onNotifyError,
         source: withStatusArtifactVariableSpecs(w.source, artifacts),
         intervalMs:
           w.intervalMs > 0 ? w.intervalMs : DEFAULT_STATUS_INTERVAL_MS,
@@ -168,6 +178,8 @@ function buildStatusConfigs(
       // settled result's `rawValue` carries the multi-line output.
       configs.push({
         widgetId: w.id,
+        isPaused,
+        onNotifyError,
         source: withStatusArtifactVariableSpecs(w.source, artifacts),
         intervalMs:
           w.intervalMs > 0 ? w.intervalMs : DEFAULT_STATUS_INTERVAL_MS,
@@ -180,6 +192,8 @@ function buildStatusConfigs(
       // the settled result's `rawValue` carries the output verbatim.
       configs.push({
         widgetId: w.id,
+        isPaused,
+        onNotifyError,
         source: withStatusArtifactVariableSpecs(w.source, artifacts),
         intervalMs:
           w.intervalMs > 0 ? w.intervalMs : DEFAULT_STATUS_INTERVAL_MS,
@@ -358,27 +372,12 @@ export function MiniAppRunner({
     for (const w of artifactWidgets) {
       if (w.kind === "artifact" && w.name !== "") init[w.name] = w.value;
     }
-    // Self-storing sliders seed their variable with the slider's default
-    // position (max, i.e. "100%") so `${name}` carries a usable number
-    // before the first drag; the display-side fallback matches. A select or
-    // checklist starts UNSET (empty string = no choice made), exactly like
-    // an unset artifact input — an empty value is a valid state there.
-    for (const w of miniapp?.widgets ?? []) {
-      if (
-        w.kind === "slider" &&
-        (w.targetArtifact ?? "").trim() === "" &&
-        w.name !== ""
-      ) {
-        init[w.name] = String(w.max);
-      }
-      if (
-        (w.kind === "select" || w.kind === "checklist") &&
-        (w.targetArtifact ?? "").trim() === "" &&
-        w.name !== ""
-      ) {
-        init[w.name] = "";
-      }
-    }
+    // Self-storing value widgets seed their variable with the widget's
+    // RESOLVED default (explicit `defaultValue`, falling back to the legacy
+    // slider-at-max / unselected-choice behaviour) so `${name}` carries a
+    // usable value before the first interaction — the same resolution the
+    // renderers' display fallback uses (`utils/miniappValueDefaults`).
+    Object.assign(init, widgetDefaultValues(miniapp?.widgets ?? []));
     setArtifactValues(init);
     // `artifactWidgetsKey` is a stable signature of the widget set; the
     // per-widget array reference changes each render but the key does not, so
@@ -579,6 +578,33 @@ export function MiniAppRunner({
   // that is the documented v1 limitation.
   const executionValues = artifactValues;
 
+  // Toggle-driven polling pause (see `collectPausedWidgetIds`): a stable
+  // predicate the poller evaluates per probe. The backing set is refreshed
+  // by the effect below from the latest settled results; the poller skips
+  // paused probes but keeps their schedule, so the frozen widget's last
+  // value stays on screen and polling resumes on its own cadence when the
+  // switch flips back — no lifecycle reset, no backoff loss.
+  const pausedRef = useRef<Set<string>>(new Set());
+  const isWidgetPaused = useCallback(
+    (widgetId: string) => pausedRef.current.has(widgetId),
+    [],
+  );
+
+  // Notify delivery failures surface as a RATE-LIMITED toast (max once per
+  // 30 s): a silently lost alert is the worst monitoring failure mode, but
+  // every failed tick toasting would spam the panel during a long outage of
+  // the notification subsystem.
+  const lastNotifyWarnAtRef = useRef(0);
+  const handleNotifyError = useCallback(
+    (_widgetId: string, detail: string) => {
+      const now = Date.now();
+      if (now - lastNotifyWarnAtRef.current < 30_000) return;
+      lastNotifyWarnAtRef.current = now;
+      Message.warning(t("miniapps.runner.notifyFailed", { message: detail }));
+    },
+    [t],
+  );
+
   // Build the poller configs from the resolved mini-app + current artifact
   // values. Rebuilt each render from `widgets`; the poller's signature diff
   // keeps the lifecycle stable (and `variableValues` is excluded from that
@@ -586,12 +612,32 @@ export function MiniAppRunner({
   const statusConfigs = useMemo(
     () =>
       miniapp
-        ? buildStatusConfigs(miniapp, executionValues, artifactSpecs)
+        ? buildStatusConfigs(
+            miniapp,
+            executionValues,
+            artifactSpecs,
+            // Toggle-driven polling pause: a live predicate the poller
+            // evaluates per probe (see `collectPausedWidgetIds` + the
+            // config field's doc). Targets of an OFF switch skip probes
+            // but keep their schedule; the last settled value stays on
+            // screen frozen, and polling resumes automatically when the
+            // switch flips back — no lifecycle reset, no backoff loss.
+            isWidgetPaused,
+            handleNotifyError,
+          )
         : [],
-    [miniapp, executionValues, artifactSpecs],
+    [miniapp, executionValues, artifactSpecs, isWidgetPaused, handleNotifyError],
   );
   const { results: statusResults, refresh: refreshStatus } =
     useMiniAppStatusPolling(statusConfigs);
+
+  // Keep the pause predicate's backing set fresh from the latest settled
+  // results. Written in an EFFECT (not during render) so the predicate —
+  // which the poller may call mid-probe — always reads a consistent set.
+  useEffect(() => {
+    const next = collectPausedWidgetIds(miniapp?.widgets ?? [], statusResults);
+    pausedRef.current = next;
+  }, [miniapp, statusResults]);
 
   // Resolve `executionWidgets` (execution id -> widget id) into the display
   // entries `MiniAppRunnerTabs` renders (Console: one run chip per entry).

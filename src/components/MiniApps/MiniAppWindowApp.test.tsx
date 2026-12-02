@@ -98,20 +98,23 @@ function stageMiniApp(overrides: {
   nameKey?: string;
   icon?: string;
 }): void {
-  mocks.listMiniAppsFromDb.mockResolvedValue([
-    {
-      id: "ma-1",
-      name: "VPN Panel",
-      widgets: [],
-      tags: [],
-      favorite: false,
-      createdAt: "2026-07-31T00:00:00.000Z",
-      updatedAt: "2026-07-31T00:00:00.000Z",
-      runCount: 0,
-      panelSize: { w: 320, h: 240 },
-      ...overrides,
-    },
-  ]);
+  mocks.listMiniAppsFromDb.mockResolvedValue({
+    miniapps: [
+      {
+        id: "ma-1",
+        name: "VPN Panel",
+        widgets: [],
+        tags: [],
+        favorite: false,
+        createdAt: "2026-07-31T00:00:00.000Z",
+        updatedAt: "2026-07-31T00:00:00.000Z",
+        runCount: 0,
+        panelSize: { w: 320, h: 240 },
+        ...overrides,
+      },
+    ],
+    skipped: [],
+  });
 }
 
 function stageCloseRequestedHandler(): (event: {
@@ -132,7 +135,9 @@ beforeEach(() => {
   mocks.setTitle.mockReset().mockResolvedValue(undefined);
   mocks.setIcon.mockReset().mockResolvedValue(undefined);
   mocks.cancelExecution.mockReset().mockResolvedValue(undefined);
-  mocks.listMiniAppsFromDb.mockReset().mockResolvedValue([]);
+  mocks.listMiniAppsFromDb
+    .mockReset()
+    .mockResolvedValue({ miniapps: [], skipped: [] });
   mocks.useExecutionBridge.mockReset();
   useMiniAppStore.setState({ miniapps: [], favorites: [], hydrated: false });
   useExecutionStore.setState({ executions: {}, recentIds: [] });
@@ -145,19 +150,22 @@ afterEach(() => {
 describe("MiniAppWindowApp — mount / id resolution", () => {
   it("resolves the mini-app id and renders the runner", async () => {
     mocks.getMiniAppWindowId.mockResolvedValue("ma-1");
-    mocks.listMiniAppsFromDb.mockResolvedValue([
-      {
-        id: "ma-1",
-        name: "VPN Panel",
-        widgets: [],
-        tags: [],
-        favorite: false,
-        createdAt: "2026-07-31T00:00:00.000Z",
-        updatedAt: "2026-07-31T00:00:00.000Z",
-        runCount: 0,
-        panelSize: { w: 320, h: 240 },
-      },
-    ]);
+    mocks.listMiniAppsFromDb.mockResolvedValue({
+      miniapps: [
+        {
+          id: "ma-1",
+          name: "VPN Panel",
+          widgets: [],
+          tags: [],
+          favorite: false,
+          createdAt: "2026-07-31T00:00:00.000Z",
+          updatedAt: "2026-07-31T00:00:00.000Z",
+          runCount: 0,
+          panelSize: { w: 320, h: 240 },
+        },
+      ],
+      skipped: [],
+    });
 
     await act(async () => {
       render(<MiniAppWindowApp />);
@@ -182,19 +190,22 @@ describe("MiniAppWindowApp — mount / id resolution", () => {
 
   it("passes the resolved mini-app id into useExecutionBridge, gating this window's execution routing", async () => {
     mocks.getMiniAppWindowId.mockResolvedValue("ma-1");
-    mocks.listMiniAppsFromDb.mockResolvedValue([
-      {
-        id: "ma-1",
-        name: "VPN Panel",
-        widgets: [],
-        tags: [],
-        favorite: false,
-        createdAt: "2026-07-31T00:00:00.000Z",
-        updatedAt: "2026-07-31T00:00:00.000Z",
-        runCount: 0,
-        panelSize: { w: 320, h: 240 },
-      },
-    ]);
+    mocks.listMiniAppsFromDb.mockResolvedValue({
+      miniapps: [
+        {
+          id: "ma-1",
+          name: "VPN Panel",
+          widgets: [],
+          tags: [],
+          favorite: false,
+          createdAt: "2026-07-31T00:00:00.000Z",
+          updatedAt: "2026-07-31T00:00:00.000Z",
+          runCount: 0,
+          panelSize: { w: 320, h: 240 },
+        },
+      ],
+      skipped: [],
+    });
 
     await act(async () => {
       render(<MiniAppWindowApp />);

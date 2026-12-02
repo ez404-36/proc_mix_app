@@ -217,11 +217,14 @@ export function MappingEditor({
   mapping,
   issues,
   widgetId,
+  artifactNames,
   onChange,
 }: {
   mapping: StatusMapping;
   issues: ReadonlyArray<MiniAppValidationIssue>;
   widgetId: string;
+  /** Referenceable `${name}` values for the live threshold variable. */
+  artifactNames: ReadonlyArray<string>;
   onChange: (mapping: StatusMapping, historyKey?: string) => void;
 }): ReactElement {
   const { t } = useTranslation();
@@ -291,10 +294,22 @@ export function MappingEditor({
     }
     return rows;
   }, [issues, widgetId]);
+  // Rows whose `fromVariable` names no artifact / value widget on the panel
+  // — the band would silently fall back to the static `from` forever.
+  const invalidThresholdVariableRows = useMemo(() => {
+    const rows = new Set<number>();
+    for (const issue of issues) {
+      if (issue.widgetId !== widgetId) continue;
+      if (issue.field !== "mapping.numericThresholds.fromVariable") continue;
+      const index = Number.parseInt(issue.params?.index ?? "", 10);
+      if (Number.isFinite(index)) rows.add(index - 1);
+    }
+    return rows;
+  }, [issues, widgetId]);
 
   const updateThreshold = (
     index: number,
-    patch: Partial<{ from: number; color?: string }>,
+    patch: Partial<{ from: number; fromVariable?: string; color?: string }>,
     historyKey?: string,
   ): void => {
     const next = thresholds.map((threshold, i) =>
@@ -514,6 +529,26 @@ export function MappingEditor({
                       );
                     }}
                   />
+                  <input
+                    className={`input${
+                      invalidThresholdVariableRows.has(index)
+                        ? " input--error"
+                        : ""
+                    }`}
+                    type="text"
+                    value={threshold.fromVariable ?? ""}
+                    aria-invalid={invalidThresholdVariableRows.has(index)}
+                    placeholder={t("miniapps.editor.thresholdFromVariable")}
+                    aria-label={t("miniapps.editor.thresholdFromVariable")}
+                    list={`ma-threshold-vars-${widgetId}`}
+                    onChange={(e) =>
+                      updateThreshold(
+                        index,
+                        { fromVariable: e.target.value || undefined },
+                        `thresholdFromVariable:${widgetId}:${index}`,
+                      )
+                    }
+                  />
                   <RuleColorPicker
                     value={threshold.color ?? ""}
                     onChange={(color) =>
@@ -541,9 +576,22 @@ export function MappingEditor({
                     })}
                   </p>
                 ) : null}
+                {invalidThresholdVariableRows.has(index) ? (
+                  <p className="form-hint ma-editor__field-error">
+                    {t(
+                      "miniapps.editor.validation.thresholdFromVariableUnknown",
+                      { index: index + 1 },
+                    )}
+                  </p>
+                ) : null}
               </div>
             );
           })}
+          <datalist id={`ma-threshold-vars-${widgetId}`}>
+            {artifactNames.map((name) => (
+              <option key={name} value={name} />
+            ))}
+          </datalist>
           <button type="button" className="btn btn--ghost" onClick={addThreshold}>
             <PlusIcon />
             {t("miniapps.editor.addThreshold")}

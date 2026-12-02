@@ -12,8 +12,10 @@ import {
   FIELD_NAME,
   FIELD_OPTIONS,
   FIELD_SLIDER_MAX,
+  FIELD_SLIDER_DEFAULT,
   FIELD_SLIDER_NAME,
   FIELD_SLIDER_STEP,
+  FIELD_VALUE_DEFAULT,
   FIELD_TEXT_CONTENT,
   FIELD_VALUE_NAME,
   FIELD_TEXT_FONT_SIZE,
@@ -811,6 +813,40 @@ describe("validateMiniApp — slider widgets", () => {
     ]);
     expect(validateMiniApp(draft)).toEqual([]);
   });
+
+  it("accepts an in-range explicit defaultValue", () => {
+    const draft = makeDraft([
+      artifact("a1"),
+      slider("s1", { targetArtifact: undefined, defaultValue: 80 }),
+    ]);
+    expect(validateMiniApp(draft)).toEqual([]);
+  });
+
+  it.each([
+    { defaultValue: 500 },
+    { defaultValue: -5 },
+    { defaultValue: Number.NaN },
+  ])("flags an out-of-range / non-finite defaultValue ($defaultValue)", (range) => {
+    const draft = makeDraft([
+      artifact("a1"),
+      slider("s1", { targetArtifact: undefined, ...range }),
+    ]);
+    expect(
+      findIssue(validateMiniApp(draft), "s1", FIELD_SLIDER_DEFAULT),
+    ).toMatchObject({
+      messageKey: "miniapps.editor.validation.sliderDefaultRange",
+    });
+  });
+
+  it("accepts a slider without a defaultValue (legacy max behaviour)", () => {
+    const draft = makeDraft([
+      artifact("a1"),
+      slider("s1", { targetArtifact: undefined }),
+    ]);
+    expect(
+      findIssue(validateMiniApp(draft), "s1", FIELD_SLIDER_DEFAULT),
+    ).toBeUndefined();
+  });
 });
 
 describe("validateMiniApp — select / checklist widgets", () => {
@@ -965,6 +1001,54 @@ describe("validateMiniApp — select / checklist widgets", () => {
     expect(findIssue(issues, "sel1", FIELD_LABEL)).toBeDefined();
     expect(findIssue(issues, "chk1", FIELD_LABEL)).toBeDefined();
   });
+
+  it("accepts a select defaultValue matching an option value", () => {
+    const draft = makeDraft([
+      choice("sel1", "select", { targetArtifact: undefined, defaultValue: "on" }),
+    ]);
+    expect(validateMiniApp(draft)).toEqual([]);
+  });
+
+  it("flags a select defaultValue that matches no option", () => {
+    const draft = makeDraft([
+      choice("sel1", "select", {
+        targetArtifact: undefined,
+        defaultValue: "off",
+      }),
+    ]);
+    expect(
+      findIssue(validateMiniApp(draft), "sel1", FIELD_VALUE_DEFAULT),
+    ).toMatchObject({
+      messageKey: "miniapps.editor.validation.selectDefaultInvalid",
+    });
+  });
+
+  it("accepts a checklist defaultValue subset and flags stale tokens", () => {
+    const okDraft = makeDraft([
+      choice("chk1", "checklist", {
+        targetArtifact: undefined,
+        options: [
+          { value: "cpu", label: "CPU" },
+          { value: "mem", label: "Memory" },
+        ],
+        defaultValue: "cpu, mem",
+      }),
+    ]);
+    expect(validateMiniApp(okDraft)).toEqual([]);
+
+    const staleDraft = makeDraft([
+      choice("chk1", "checklist", {
+        targetArtifact: undefined,
+        options: [{ value: "cpu", label: "CPU" }],
+        defaultValue: "cpu, gone",
+      }),
+    ]);
+    expect(
+      findIssue(validateMiniApp(staleDraft), "chk1", FIELD_VALUE_DEFAULT),
+    ).toMatchObject({
+      messageKey: "miniapps.editor.validation.checklistDefaultInvalid",
+    });
+  });
 });
 
 describe("collectValidArtifactNames", () => {
@@ -1108,6 +1192,31 @@ describe("validateMiniApp — numeric widgets (gauge / sparkline)", () => {
       ...overrides,
     };
   }
+
+  it.each([
+    { visibleBars: 0 },
+    { visibleBars: 121 },
+    { visibleBars: Number.NaN },
+  ])("flags an out-of-range sparkline visibleBars ($visibleBars)", (range) => {
+    const draft = makeDraft([sparkline("sp1", { ...range })]);
+    expect(
+      findIssue(validateMiniApp(draft), "sp1", "sparklineVisibleBars"),
+    ).toMatchObject({
+      messageKey: "miniapps.editor.validation.sparklineVisibleRange",
+    });
+  });
+
+  it("accepts visibleBars within 1..120 and an absent visibleBars", () => {
+    expect(
+      validateMiniApp(makeDraft([sparkline("sp1", { visibleBars: 20 })])),
+    ).toEqual([]);
+    expect(
+      validateMiniApp(makeDraft([sparkline("sp1", { visibleBars: 1 })])),
+    ).toEqual([]);
+    expect(
+      validateMiniApp(makeDraft([sparkline("sp1", { visibleBars: undefined })])),
+    ).toEqual([]);
+  });
 
   it("flags an out-of-bounds sparkline history depth", () => {
     const draft = makeDraft([sparkline("sp1", { historyDepth: 500 })]);

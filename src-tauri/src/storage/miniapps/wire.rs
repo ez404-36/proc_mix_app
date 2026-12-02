@@ -149,6 +149,10 @@ pub struct StatusRuleRecord {
 #[serde(rename_all = "camelCase")]
 pub struct NumericThresholdRecord {
     pub from: f64,
+    /// Optional live variable whose value replaces `from` on every probe
+    /// (an artifact / slider / choice widget name). Absent → static `from`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_variable: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
 }
@@ -382,6 +386,11 @@ pub enum MiniAppWidgetRecord {
         off_action: Box<MiniAppActionRecord>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         status: Option<ToggleStatusRecord>,
+        /// Widgets whose polling PAUSES while the switch is NOT ON (ids of
+        /// status / gauge / sparkline / table / log-viewer widgets). Empty →
+        /// no poll control (the pre-feature default).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pauses_polling_of: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         style: Option<WidgetStyleRecord>,
     },
@@ -444,6 +453,10 @@ pub enum MiniAppWidgetRecord {
         /// accepting it; new records omit it when empty.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target_artifact: Option<String>,
+        /// Explicit initial position. Absent → the legacy `max` default
+        /// (the frontend clamps a present value into `[min, max]`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        default_value: Option<f64>,
         min: f64,
         max: f64,
         step: f64,
@@ -461,6 +474,10 @@ pub enum MiniAppWidgetRecord {
         /// OPTIONAL projection target, see `Slider::target_artifact`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target_artifact: Option<String>,
+        /// Explicit initial choice: must equal one of `options`' values
+        /// (frontend validation). Absent/empty → the widget starts unselected.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        default_value: Option<String>,
         options: Vec<MiniAppOptionRecord>,
     },
     #[serde(rename_all = "camelCase")]
@@ -474,6 +491,10 @@ pub enum MiniAppWidgetRecord {
         /// OPTIONAL projection target, see `Slider::target_artifact`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target_artifact: Option<String>,
+        /// Initially checked values: a subset of `options` values joined
+        /// with ", " (the runtime format). Absent/empty → nothing checked.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        default_value: Option<String>,
         options: Vec<MiniAppOptionRecord>,
     },
     #[serde(rename_all = "camelCase")]
@@ -498,6 +519,10 @@ pub enum MiniAppWidgetRecord {
         interval_ms: u64,
         mapping: StatusMappingRecord,
         history_depth: u32,
+        /// How many of the LAST samples fit the on-screen window (1..120;
+        /// default 20). Older history is reachable via horizontal scroll.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        visible_bars: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         unit: Option<String>,
     },
@@ -627,4 +652,31 @@ pub struct MiniAppRecord {
     /// so the field is always populated after a read.
     #[serde(default = "default_panel_size")]
     pub panel_size: PanelSizeRecord,
+}
+
+/// One row of the `miniapps` table that exists in SQLite but could not be
+/// decoded into a [`MiniAppRecord`] by THIS build — typically a row written
+/// by a NEWER build whose widget kinds are unknown here. The row is NOT
+/// deleted or rewritten: `list_all_detailed` reports it so the UI can warn
+/// the user instead of silently hiding their data.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkippedMiniAppRow {
+    pub id: String,
+    pub name: String,
+    /// The decode failure that caused the row to be skipped (the serde
+    /// error text, e.g. `unknown variant \`gauge\`, expected one of …`).
+    pub error: String,
+}
+
+/// Result of listing mini-apps: every decodable record plus the rows that
+/// were skipped because they could not be decoded. See
+/// [`crate::storage::miniapps::list_all_detailed`].
+#[derive(Debug, Clone, PartialEq, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MiniAppListResult {
+    pub miniapps: Vec<MiniAppRecord>,
+    /// Rows present in SQLite but undecodable by this build, oldest first
+    /// (same row order as `miniapps`). Empty on a healthy database.
+    pub skipped: Vec<SkippedMiniAppRow>,
 }

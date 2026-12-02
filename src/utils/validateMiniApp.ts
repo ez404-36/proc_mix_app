@@ -68,6 +68,10 @@ export const FIELD_SLIDER_MIN = "sliderMin";
 export const FIELD_SLIDER_MAX = "sliderMax";
 /** Field path for a slider widget's `step`. */
 export const FIELD_SLIDER_STEP = "sliderStep";
+/** Field path for a slider widget's explicit `defaultValue`. */
+export const FIELD_SLIDER_DEFAULT = "sliderDefault";
+/** Field path for a select/checklist widget's explicit `defaultValue`. */
+export const FIELD_VALUE_DEFAULT = "valueDefault";
 /** Field path for a select/checklist widget's `options`. */
 export const FIELD_OPTIONS = "options";
 /** Field path for a gauge widget's `min`. */
@@ -76,6 +80,8 @@ export const FIELD_GAUGE_MIN = "gaugeMin";
 export const FIELD_GAUGE_MAX = "gaugeMax";
 /** Field path for a sparkline widget's `historyDepth`. */
 export const FIELD_HISTORY_DEPTH = "historyDepth";
+/** Field path for a sparkline's visible-window width (`visibleBars`). */
+export const FIELD_SPARKLINE_VISIBLE = "sparklineVisibleBars";
 /** Field path for a table widget's `columns` list (and per-column rows). */
 export const FIELD_COLUMNS = "columns";
 /** Field path for a table widget's `rowActions` list (and per-action rows). */
@@ -86,6 +92,18 @@ export const FIELD_MAX_LINES = "maxLines";
 export const FIELD_AUTO_SCROLL = "autoScroll";
 /** Field path for a link widget's `url` (W5). */
 export const FIELD_URL = "url";
+/** Field path for a toggle widget's `pausesPollingOf` list. */
+export const FIELD_PAUSE_TARGETS = "pausesPollingOf";
+/** Widget kinds whose polling a toggle may pause. Mirrors the runner's
+ *  poller config kinds (a toggle never pauses itself, and a switch cannot
+ *  pause another switch). */
+export const MINIAPP_POLLABLE_KINDS: ReadonlyArray<MiniAppWidget["kind"]> = [
+  "status",
+  "gauge",
+  "sparkline",
+  "table",
+  "log-viewer",
+];
 /** Field path for a status widget's `notify` config and its sub-fields (W5). */
 export const FIELD_NOTIFY = "notify";
 
@@ -400,9 +418,13 @@ function validateMapping(
   mapping: StatusMapping,
   widgetId: string,
   prefix: string,
+  artifactNames: ReadonlySet<string>,
 ): void {
   // Numeric bands: every lower bound must be a finite number — a NaN/∞
   // threshold can never match and would silently dead-colour the band.
+  // A band may instead (or additionally) name a live variable
+  // (`fromVariable`): it must reference an artifact / self-storing value
+  // widget, and the static `from` stays the required fallback.
   if (mapping.mode === "numeric") {
     const thresholds = mapping.numericThresholds ?? [];
     thresholds.forEach((threshold, index) => {
@@ -412,6 +434,17 @@ function validateMapping(
         field: `${prefix}.numericThresholds.from`,
         messageKey: "miniapps.editor.validation.thresholdFromRequired",
         params: { index: String(index + 1) },
+      });
+    });
+    thresholds.forEach((threshold, index) => {
+      const variable = (threshold.fromVariable ?? "").trim();
+      if (variable === "") return;
+      if (artifactNames.has(variable)) return;
+      issues.push({
+        widgetId,
+        field: `${prefix}.numericThresholds.fromVariable`,
+        messageKey: "miniapps.editor.validation.thresholdFromVariableUnknown",
+        params: { index: String(index + 1), name: variable },
       });
     });
     return;
@@ -680,6 +713,57 @@ function validateOptions(
 }
 
 /**
+ * Validate a toggle's `pausesPollingOf` targets: every entry must name a
+ * DIFFERENT, existing widget of a pollable kind (a toggle cannot pause
+ * itself — its own probe defines its position — and cannot pause another
+ * toggle, whose probe defines that one's position instead).
+ */
+function validatePauseTargets(
+  issues: MiniAppValidationIssue[],
+  targets: ReadonlyArray<string>,
+  widgetId: string,
+  widgets: ReadonlyArray<MiniAppWidget>,
+): void {
+  const seen = new Set<string>();
+  for (const target of targets) {
+    if (seen.has(target)) {
+      issues.push({
+        widgetId,
+        field: FIELD_PAUSE_TARGETS,
+        messageKey: "miniapps.editor.validation.pauseTargetDuplicate",
+        params: { name: target },
+      });
+      continue;
+    }
+    seen.add(target);
+    if (target === widgetId) {
+      issues.push({
+        widgetId,
+        field: FIELD_PAUSE_TARGETS,
+        messageKey: "miniapps.editor.validation.pauseTargetSelf",
+      });
+      continue;
+    }
+    const targetWidget = widgets.find((w) => w.id === target);
+    if (targetWidget === undefined) {
+      issues.push({
+        widgetId,
+        field: FIELD_PAUSE_TARGETS,
+        messageKey: "miniapps.editor.validation.pauseTargetUnknown",
+      });
+      continue;
+    }
+    if (!MINIAPP_POLLABLE_KINDS.includes(targetWidget.kind)) {
+      issues.push({
+        widgetId,
+        field: FIELD_PAUSE_TARGETS,
+        messageKey: "miniapps.editor.validation.pauseTargetKind",
+      });
+    }
+  }
+}
+
+/**
  * Validate a table widget's probe source, column list, and row actions.
  *
  * - the source follows the shared {@link validateSource} rules;
@@ -826,6 +910,86 @@ function validateSliderRange(
 }
 
 /**
+ * Validate a slider's explicit `defaultValue`: it must be finite and fall
+ * inside `[min, max]` (the runtime clamps a drifted value, but the editor
+ * should flag the authoring mistake instead of silently moving the
+ * thumb). Skipped entirely when no default is declared — `undefined`
+ * keeps the legacy max-position behaviour.
+ */
+function validateSliderDefault(
+  issues: MiniAppValidationIssue[],
+  defaultValue: number | undefined,
+  min: number,
+  max: number,
+  widgetId: string,
+): void {
+  if (defaultValue === undefined) return;
+  if (!Number.isFinite(defaultValue)) {
+    issues.push({
+      widgetId,
+      field: FIELD_SLIDER_DEFAULT,
+      messageKey: "miniapps.editor.validation.sliderDefaultRange",
+      params: { min: String(min), max: String(max) },
+    });
+    return;
+  }
+  const lo = Math.min(min, max);
+  const hi = Math.max(min, max);
+  if (defaultValue < lo || defaultValue > hi) {
+    issues.push({
+      widgetId,
+      field: FIELD_SLIDER_DEFAULT,
+      messageKey: "miniapps.editor.validation.sliderDefaultRange",
+      params: { min: String(lo), max: String(hi) },
+    });
+  }
+}
+
+/**
+ * Validate a select/checklist's explicit `defaultValue` against the
+ * widget's options. A select's default must equal exactly one option's
+ * runtime value (`value`, falling back to `label`); a checklist's default
+ * must be a ", "-joined subset of them. An empty / absent default is the
+ * legacy "start unselected" behaviour and always passes.
+ */
+function validateChoiceDefault(
+  issues: MiniAppValidationIssue[],
+  defaultValue: string | undefined,
+  options: ReadonlyArray<{ value: string; label: string }>,
+  widgetId: string,
+  kind: "select" | "checklist",
+): void {
+  const declared = defaultValue ?? "";
+  if (declared.trim() === "") return;
+  const known = new Set(
+    options.map((option) =>
+      option.value.trim() !== "" ? option.value : option.label,
+    ),
+  );
+  if (kind === "select") {
+    if (!known.has(declared)) {
+      issues.push({
+        widgetId,
+        field: FIELD_VALUE_DEFAULT,
+        messageKey: "miniapps.editor.validation.selectDefaultInvalid",
+      });
+    }
+    return;
+  }
+  const tokens = declared
+    .split(",")
+    .map((token) => token.trim())
+    .filter((token) => token !== "");
+  if (tokens.length === 0 || !tokens.every((token) => known.has(token))) {
+    issues.push({
+      widgetId,
+      field: FIELD_VALUE_DEFAULT,
+      messageKey: "miniapps.editor.validation.checklistDefaultInvalid",
+    });
+  }
+}
+
+/**
  * Validate a whole mini-app draft. Returns every problem found, in document
  * order (mini-app level first, then per widget in layout order). An empty
  * array means the draft is safe to persist.
@@ -951,12 +1115,13 @@ export function validateMiniApp(draft: MiniApp): MiniAppValidationIssue[] {
             "source",
             artifactNames,
           );
-          validateMapping(issues, widget.status.mapping, widget.id, "mapping");
+          validateMapping(issues, widget.status.mapping, widget.id, "mapping", artifactNames);
         }
+        validatePauseTargets(issues, widget.pausesPollingOf ?? [], widget.id, draft.widgets);
         break;
       case "status":
         validateSource(issues, widget.source, widget.id, "source", artifactNames);
-        validateMapping(issues, widget.mapping, widget.id, "mapping");
+        validateMapping(issues, widget.mapping, widget.id, "mapping", artifactNames);
         if (widget.notify !== undefined) {
           validateNotify(
             issues,
@@ -1074,6 +1239,13 @@ export function validateMiniApp(draft: MiniApp): MiniAppValidationIssue[] {
           widget.step,
           widget.id,
         );
+        validateSliderDefault(
+          issues,
+          widget.defaultValue,
+          widget.min,
+          widget.max,
+          widget.id,
+        );
         break;
       }
       case "select":
@@ -1100,11 +1272,18 @@ export function validateMiniApp(draft: MiniApp): MiniAppValidationIssue[] {
           );
         }
         validateOptions(issues, widget.options, widget.id);
+        validateChoiceDefault(
+          issues,
+          widget.defaultValue,
+          widget.options,
+          widget.id,
+          widget.kind,
+        );
         break;
       }
       case "gauge": {
         validateSource(issues, widget.source, widget.id, "source", artifactNames);
-        validateMapping(issues, widget.mapping, widget.id, "mapping");
+        validateMapping(issues, widget.mapping, widget.id, "mapping", artifactNames);
         validateRangeBounds(
           issues,
           widget.min,
@@ -1117,7 +1296,7 @@ export function validateMiniApp(draft: MiniApp): MiniAppValidationIssue[] {
       }
       case "sparkline": {
         validateSource(issues, widget.source, widget.id, "source", artifactNames);
-        validateMapping(issues, widget.mapping, widget.id, "mapping");
+        validateMapping(issues, widget.mapping, widget.id, "mapping", artifactNames);
         const depth = widget.historyDepth;
         if (
           !Number.isFinite(depth) ||
@@ -1133,6 +1312,27 @@ export function validateMiniApp(draft: MiniApp): MiniAppValidationIssue[] {
               max: String(SPARKLINE_DEPTH_MAX),
             },
           });
+        }
+        // The visible window: how many of the last samples fit on screen
+        // before horizontal scrolling kicks in. Same 1..120 envelope as the
+        // depth (the editor clamps; imports must not smuggle garbage).
+        const visible = widget.visibleBars;
+        if (visible !== undefined) {
+          if (
+            !Number.isFinite(visible) ||
+            visible < 1 ||
+            visible > SPARKLINE_DEPTH_MAX
+          ) {
+            issues.push({
+              widgetId: widget.id,
+              field: FIELD_SPARKLINE_VISIBLE,
+              messageKey: "miniapps.editor.validation.sparklineVisibleRange",
+              params: {
+                min: "1",
+                max: String(SPARKLINE_DEPTH_MAX),
+              },
+            });
+          }
         }
         break;
       }

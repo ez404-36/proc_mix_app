@@ -45,8 +45,11 @@ use crate::storage::DbPool;
 #[tauri::command]
 pub async fn list_miniapps(
     pool: State<'_, DbPool>,
-) -> Result<Vec<storage_miniapps::MiniAppRecord>, String> {
-    storage_miniapps::list_all(pool.inner()).await
+) -> Result<storage_miniapps::MiniAppListResult, String> {
+    // `list_all_detailed` (not `list_all`) so the renderer also learns about
+    // rows this build cannot decode (e.g. saved by a newer build) — the UI
+    // warns about them instead of silently hiding them.
+    storage_miniapps::list_all_detailed(pool.inner()).await
 }
 
 #[tauri::command]

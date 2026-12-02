@@ -23,7 +23,7 @@ import {
 } from "@testing-library/react";
 
 vi.mock("../../utils/miniappRepository", () => ({
-  listMiniAppsFromDb: vi.fn().mockResolvedValue([]),
+  listMiniAppsFromDb: vi.fn().mockResolvedValue({ miniapps: [], skipped: [] }),
   getMiniAppFromDb: vi.fn().mockResolvedValue(null),
   saveMiniAppInDb: vi.fn().mockResolvedValue(undefined),
   deleteMiniAppInDb: vi.fn().mockResolvedValue(undefined),
@@ -169,9 +169,10 @@ async function renderRunner(): Promise<void> {
       unmount();
     });
   }
-  vi.mocked(listMiniAppsFromDb).mockResolvedValue(
-    useMiniAppStore.getState().miniapps,
-  );
+  vi.mocked(listMiniAppsFromDb).mockResolvedValue({
+    miniapps: useMiniAppStore.getState().miniapps,
+    skipped: [],
+  });
   await act(async () => {
     const result = render(
       <ContextMenuProvider>
@@ -249,7 +250,9 @@ describe("MiniAppRunner — header", () => {
 
     expect(screen.getByText("System Info")).toBeTruthy();
     expect(
-      screen.queryByText("Live uptime and CPU load with disk, memory, and system-details buttons"),
+      screen.queryByText(
+        "Live dashboard: uptime, CPU and memory gauges with threshold alerting, a disk table, a process log, and a configurable system report",
+      ),
     ).toBeNull();
 
     act(() => {
@@ -257,7 +260,7 @@ describe("MiniAppRunner — header", () => {
     });
     const tooltip = await screen.findByRole("tooltip");
     expect(tooltip.textContent).toBe(
-      "Live uptime and CPU load with disk, memory, and system-details buttons",
+      "Live dashboard: uptime, CPU and memory gauges with threshold alerting, a disk table, a process log, and a configurable system report",
     );
   });
 
@@ -304,9 +307,10 @@ describe("MiniAppRunner — standalone window mode", () => {
     });
     useCommandStore.setState({ commands: [] });
     useUIStore.setState({ miniappRunnerId: null });
-    vi.mocked(listMiniAppsFromDb).mockResolvedValue(
-      useMiniAppStore.getState().miniapps,
-    );
+    vi.mocked(listMiniAppsFromDb).mockResolvedValue({
+      miniapps: useMiniAppStore.getState().miniapps,
+      skipped: [],
+    });
 
     await act(async () => {
       render(
@@ -326,9 +330,10 @@ describe("MiniAppRunner — standalone window mode", () => {
       hydrated: true,
     });
     useCommandStore.setState({ commands: [] });
-    vi.mocked(listMiniAppsFromDb).mockResolvedValue(
-      useMiniAppStore.getState().miniapps,
-    );
+    vi.mocked(listMiniAppsFromDb).mockResolvedValue({
+      miniapps: useMiniAppStore.getState().miniapps,
+      skipped: [],
+    });
 
     await act(async () => {
       render(
@@ -761,9 +766,10 @@ describe("MiniAppRunner — persisted artifact write-back", () => {
         ],
       }),
     );
-    vi.mocked(listMiniAppsFromDb).mockResolvedValue(
-      useMiniAppStore.getState().miniapps,
-    );
+    vi.mocked(listMiniAppsFromDb).mockResolvedValue({
+      miniapps: useMiniAppStore.getState().miniapps,
+      skipped: [],
+    });
     let unmount: () => void = () => {};
     await act(async () => {
       const result = render(
@@ -1622,6 +1628,8 @@ describe("MiniAppRunner — Console process controls", () => {
     stageMiniApp(makeMiniApp({ widgets: [buttonWidget()] }));
     await renderRunner();
 
+    // Before anything starts there are NO badges at all (the finished-runs
+    // counter is a separate blinking badge and also stays hidden).
     expect(
       within(screen.getByRole("tab", { name: /Console/ })).queryByText("1"),
     ).toBeNull();
@@ -1633,8 +1641,11 @@ describe("MiniAppRunner — Console process controls", () => {
         .startExecution("exec-1", undefined, "Connect");
     });
 
+    // The RUNNING badge (the steady accent pill) shows "1" while the
+    // process runs; scoped by class because the finished-runs badge is a
+    // separate element that may carry the same number.
     expect(
-      within(screen.getByRole("tab", { name: /Console/ })).getByText("1"),
+      within(screen.getByRole("tab", { name: /Console/ })).queryByText("1"),
     ).toBeTruthy();
 
     act(() => {
@@ -1648,8 +1659,16 @@ describe("MiniAppRunner — Console process controls", () => {
       });
     });
 
+    // Once the process FINISHES the running badge disappears. The blinking
+    // finished-runs counter appearing in its place is covered by its own
+    // test (MiniAppRunnerTabs.test.tsx) — so this assertion scopes to the
+    // RUNNING badge element (class without the --finished modifier).
     expect(
-      within(screen.getByRole("tab", { name: /Console/ })).queryByText("1"),
+      screen
+        .getByRole("tab", { name: /Console/ })
+        .querySelector(
+          ".miniapp-runner__tab-badge:not(.miniapp-runner__tab-badge--finished)",
+        ),
     ).toBeNull();
   });
 

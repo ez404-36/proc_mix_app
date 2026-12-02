@@ -254,7 +254,7 @@ export function ScheduleCard({
     <div
       className={`list-tile list-tile--schedule list-schedule-card${compact ? " list-tile--compact" : ""}`}
       onContextMenu={handleContextMenu}
-      onDoubleClick={() => onView(schedule)}
+      onDoubleClick={() => onRun(schedule)}
     >
       <div className="list-tile__head">
         <div className="list-tile__heading">

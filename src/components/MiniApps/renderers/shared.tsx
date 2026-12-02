@@ -406,8 +406,9 @@ export function sliderPosition(
   stored: string | undefined,
   min: number,
   max: number,
+  fallback?: number,
 ): number {
-  if (stored === undefined || stored.trim() === "") return max;
+  if (stored === undefined || stored.trim() === "") return fallback ?? max;
   const parsed = Number.parseFloat(stored);
   if (!Number.isFinite(parsed)) return min;
   return Math.min(Math.max(parsed, min), max);

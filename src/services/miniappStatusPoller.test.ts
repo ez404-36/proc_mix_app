@@ -7,6 +7,7 @@ import {
   extractNumber,
   NotifyRuleEvaluator,
   MAX_BACKOFF_MS,
+  resolveNumericThresholdVariables,
   resolveThresholdColor,
   STATUS_PROBE_FAILED_KEY,
   STATUS_UNMATCHED_KEY,
@@ -730,5 +731,44 @@ describe("NotifyRuleEvaluator — W5 notify dedup transitions", () => {
     expect(evaluator.next("down")).toBe("hold");
     expect(evaluator.next("up")).toBe("hold");
     expect(evaluator.next("down")).toBe("notify");
+  });
+});
+
+describe("resolveNumericThresholdVariables", () => {
+  const thresholds = [
+    { from: 85, fromVariable: "threshold", color: "danger" },
+    { from: 60, color: "warn" },
+  ];
+
+  it("returns the original array when no threshold names a variable", () => {
+    const staticThresholds = [{ from: 60, color: "warn" }];
+    expect(resolveNumericThresholdVariables(staticThresholds, { threshold: "70" })).toBe(
+      staticThresholds,
+    );
+    expect(resolveNumericThresholdVariables(undefined, {})).toBeUndefined();
+  });
+
+  it("substitutes the live value into the named band", () => {
+    const resolved = resolveNumericThresholdVariables(thresholds, { threshold: "72" });
+    expect(resolved).toEqual([
+      { from: 72, fromVariable: "threshold", color: "danger" },
+      { from: 60, color: "warn" },
+    ]);
+  });
+
+  it("falls back to the static from when the variable is missing or non-numeric", () => {
+    expect(resolveNumericThresholdVariables(thresholds, {})).toBe(thresholds);
+    expect(resolveNumericThresholdVariables(thresholds, { threshold: "abc" })).toBe(
+      thresholds,
+    );
+    expect(resolveNumericThresholdVariables(thresholds, new Map())).toBe(thresholds);
+  });
+
+  it("reads from a Map (the renderers' valuesMap view)", () => {
+    const resolved = resolveNumericThresholdVariables(
+      thresholds,
+      new Map([["threshold", "91"]]),
+    );
+    expect(resolved?.[0]).toMatchObject({ from: 91, color: "danger" });
   });
 });

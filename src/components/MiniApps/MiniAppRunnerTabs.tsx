@@ -341,6 +341,44 @@ export function MiniAppRunnerTabs({
     [runs],
   );
 
+  // ── Finished-runs counter (blinking) ──
+  // A finished run the user has not LOOKED at yet is invisible: the Console
+  // tab renders its body only while active, so on the Interface tab a
+  // completed process changes nothing on screen. The counter makes those
+  // finished runs visible — and BLINKS until the user opens the Console
+  // tab, which marks everything currently finished as seen. Runs that
+  // finish WHILE the user is on the Console tab never become "unseen":
+  // their finished chip is right there on screen.
+  const finishedRuns = useMemo(
+    () =>
+      runs.filter(
+        (r) =>
+          r.execution.status === "success" ||
+          r.execution.status === "error" ||
+          r.execution.status === "cancelled",
+      ),
+    [runs],
+  );
+  const [seenFinishedIds, setSeenFinishedIds] = useState<
+    ReadonlySet<string>
+  >(new Set());
+  const unseenFinished = useMemo(
+    () => finishedRuns.filter((r) => !seenFinishedIds.has(r.execution.id)),
+    [finishedRuns, seenFinishedIds],
+  );
+  useEffect(() => {
+    if (activeTab !== "console" || unseenFinished.length === 0) return;
+    setSeenFinishedIds((prev) => {
+      // Returning `prev` when nothing is new keeps this from re-rendering
+      // on every no-op effect pass.
+      const additions = unseenFinished.filter((r) => !prev.has(r.execution.id));
+      if (additions.length === 0) return prev;
+      const next = new Set(prev);
+      for (const r of additions) next.add(r.execution.id);
+      return next;
+    });
+  }, [activeTab, unseenFinished]);
+
   return (
     <div className="miniapp-runner__tabs-wrap">
       <div className="miniapp-runner__tabs" role="tablist">
@@ -369,6 +407,17 @@ export function MiniAppRunnerTabs({
           onClick={() => onTabChange("console")}
         >
           {t("miniapps.runner.tabs.console", { defaultValue: "Console" })}
+          {unseenFinished.length > 0 ? (
+            <span
+              className="miniapp-runner__tab-badge miniapp-runner__tab-badge--finished"
+              aria-label={t("miniapps.runner.tabs.finishedCount", {
+                defaultValue: "{{count}} finished",
+                count: unseenFinished.length,
+              })}
+            >
+              {unseenFinished.length}
+            </span>
+          ) : null}
           {runningCount > 0 ? (
             <span
               className="miniapp-runner__tab-badge"

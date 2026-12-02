@@ -169,6 +169,25 @@ export interface StatusWidgetConfig {
    * notification text is shown. See `utils/miniappInlineCommand`.
    */
   artifactSpecs?: ReadonlyArray<ArtifactSpecSource>;
+  /**
+   * Live pause predicate (toggle-driven poll control). When it returns
+   * true for the widget id, the poller SKIPS that widget's probe but keeps
+   * its timer chain alive — the widget's last settled value stays on
+   * screen, and polling resumes automatically when the predicate flips
+   * back. Deliberately EXCLUDED from {@link configSignature}: pausing is a
+   * runtime state, not a config change, so it must never tear down the
+   * polling lifecycle (and reset every other widget's backoff with it).
+   */
+  isPaused?: (widgetId: string) => boolean;
+  /**
+   * Delivery-failure surface for notify rules (status widgets with a
+   * `notify` config). A SILENTLY lost alert is the worst failure mode of a
+   * monitoring panel — the user believes they are protected when they are
+   * not — so a failed OS-notification delivery is reported here instead of
+   * being swallowed; the runner toasts it (rate-limited on its side).
+   * Like `isPaused`, deliberately EXCLUDED from the config signature.
+   */
+  onNotifyError?: (widgetId: string, detail: string) => void;
 }
 
 /** Floor for the polling interval — anything tighter would hammer the shell. */
@@ -349,6 +368,44 @@ export function resolveThresholdColor(
     if (value >= threshold.from) return threshold.color;
   }
   return undefined;
+}
+
+/**
+ * Substitute a numeric threshold's live `fromVariable` value. A threshold
+ * declaring `fromVariable: "threshold"` reads that widget's CURRENT value
+ * on every probe (the same `${name}` values the probe script receives), so
+ * a "red at/above the slider's threshold" band follows the slider without
+ * re-saving the panel. An unset or non-numeric variable keeps the static
+ * `from` as the fallback — a missing value degrades to the authored
+ * default instead of dead-colouring every band.
+ *
+ * Accepts either a plain record (the poller's per-probe values) or the
+ * renderers' `ReadonlyMap` view. Pure — returns the ORIGINAL mapping when
+ * nothing resolves, so identity-stable call sites can skip work.
+ */
+export function resolveNumericThresholdVariables(
+  thresholds:
+    | ReadonlyArray<{ from: number; fromVariable?: string; color?: string }>
+    | undefined,
+  values: Readonly<Record<string, string>> | ReadonlyMap<string, string>,
+):
+  | ReadonlyArray<{ from: number; fromVariable?: string; color?: string }>
+  | undefined {
+  if (thresholds === undefined) return undefined;
+  // One lookup surface for both caller shapes (the poller's record and the
+  // renderers' ReadonlyMap): the helper runs once per probe / render tick,
+  // so the copy is negligible.
+  const lookup = new Map(values instanceof Map ? values : Object.entries(values));
+  let changed = false;
+  const resolved = thresholds.map((threshold) => {
+    const name = (threshold.fromVariable ?? "").trim();
+    if (name === "") return threshold;
+    const parsed = Number.parseFloat(lookup.get(name) ?? "");
+    if (!Number.isFinite(parsed)) return threshold;
+    changed = true;
+    return { ...threshold, from: parsed };
+  });
+  return changed ? resolved : thresholds;
 }
 
 /**
@@ -587,6 +644,13 @@ export function useMiniAppStatusPolling(
       // one the user cannot see (the visibility handler restarts polling on
       // return).
       if (document.hidden) return;
+      // Toggle-driven pause: skip the probe but keep the schedule alive so
+      // an unpause resumes on the widget's own cadence (see the config
+      // field's doc comment for why this is not part of the signature).
+      if (config.isPaused?.(config.widgetId) === true) {
+        scheduleNext(config.widgetId);
+        return;
+      }
       if (inFlight.has(config.widgetId)) return;
       inFlight.add(config.widgetId);
 
@@ -608,12 +672,28 @@ export function useMiniAppStatusPolling(
       void (async (): Promise<void> => {
         let next: StatusResult;
         try {
+          // Numeric thresholds may reference a live variable
+          // (`fromVariable`) — resolve it against the CURRENT per-probe
+          // values so a "red above ${threshold}" band follows the slider
+          // without re-saving the panel. Missing / non-numeric values
+          // degrade to the static `from` fallback (see the helper).
+          const mapping = config.mapping ?? { mode: "raw" };
+          const effectiveMapping: StatusMapping =
+            mapping.mode === "numeric"
+              ? {
+                  ...mapping,
+                  numericThresholds: resolveNumericThresholdVariables(
+                    mapping.numericThresholds,
+                    config.variableValues ?? {},
+                  ) as StatusMapping["numericThresholds"],
+                }
+              : mapping;
           const probeResult = await runStatusProbe(
             config.source,
             config.variableValues,
           );
           if (cancelled) return;
-          next = applyStatusMapping(probeResult, config.mapping ?? { mode: "raw" });
+          next = applyStatusMapping(probeResult, effectiveMapping);
         } catch (err) {
           if (cancelled) return;
           // A throw here is the probe failing to START (missing command,
@@ -660,8 +740,11 @@ export function useMiniAppStatusPolling(
               config.notify,
               config.variableValues ?? {},
               config.artifactSpecs ?? [],
-            ).catch(() => {
-              // Best-effort by contract — see the comment above.
+            ).catch((err: unknown) => {
+              // The polling loop must never break, but the failure must be
+              // VISIBLE — see the `onNotifyError` doc comment above.
+              const detail = err instanceof Error ? err.message : String(err);
+              config.onNotifyError?.(config.widgetId, detail);
             });
           }
         }

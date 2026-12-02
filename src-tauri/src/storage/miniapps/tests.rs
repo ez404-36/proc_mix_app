@@ -61,6 +61,7 @@ mod wire_format_tests {
                         command_id: "cmd-off".into(),
                     }),
                     status: None,
+                    pauses_polling_of: Vec::new(),
                     style: None,
                 },
             ],
@@ -633,6 +634,26 @@ mod wire_format_tests {
         assert_eq!(style.variant, "fill");
         assert!(style.color.is_none());
     }
+
+    /// `MiniAppListResult` crosses the IPC boundary camelCase, mirroring the
+    /// TS `MiniAppListResult` interface in `miniappRepository`.
+    #[test]
+    fn list_result_serializes_camelcase() {
+        let result = MiniAppListResult {
+            miniapps: vec![sample()],
+            skipped: vec![SkippedMiniAppRow {
+                id: "future".into(),
+                name: "From the future".into(),
+                error: "unknown variant `holo`".into(),
+            }],
+        };
+        let json = serde_json::to_value(&result).unwrap();
+        assert!(json.get("miniapps").is_some());
+        assert!(json.get("skipped").is_some());
+        assert_eq!(json["skipped"][0]["id"], "future");
+        assert_eq!(json["skipped"][0]["name"], "From the future");
+        assert_eq!(json["skipped"][0]["error"], "unknown variant `holo`");
+    }
 }
 
 #[cfg(test)]
@@ -741,6 +762,51 @@ mod sqlite_integration_tests {
         delete(&pool, "does-not-exist").await.unwrap();
     }
 
+    /// A row that fails record decode (here: a KNOWN widget kind with a
+    /// corrupt field — the "real corruption" path that `decode_widgets_json`
+    /// deliberately keeps failing) must not blank out the whole listing: it
+    /// is reported per-row via `skipped`, and the row itself stays untouched
+    /// in SQLite. The historical bug failed the entire `list` IPC on the
+    /// first such row while the renderer swallowed the error, so the library
+    /// tab looked empty even though every mini-app was still on disk.
+    /// (Unknown widget KINDS never reach this path — they are already
+    /// isolated per-widget by `decode_skips_unknown_widget_kinds`.)
+    #[tokio::test]
+    async fn list_all_detailed_reports_corrupt_row_as_skipped() {
+        let pool = make_pool().await;
+        upsert(&pool, &fixture("good", false)).await.unwrap();
+        sqlx::query(
+            "INSERT INTO miniapps \
+             (id, name, widgets_json, tags_json, favorite, created_at, updated_at, run_count) \
+             VALUES ('corrupt', 'Corrupt Panel', \
+                     '[{\"id\":\"w1\",\"kind\":\"button\",\"layout\":{\"x\":0,\"y\":0,\"w\":10,\"h\":10},\"action\":{\"kind\":\"commandRef\",\"commandId\":\"c1\"}}]', \
+                     '[]', 0, '2026-07-30T00:00:00Z', '2026-07-30T00:00:00Z', 0)",
+        )
+        .execute(pool.as_ref())
+        .await
+        .unwrap();
+
+        let listed = list_all_detailed(&pool).await.unwrap();
+        assert_eq!(listed.miniapps.len(), 1);
+        assert_eq!(listed.miniapps[0].id, "good");
+        assert_eq!(listed.skipped.len(), 1);
+        assert_eq!(listed.skipped[0].id, "corrupt");
+        assert_eq!(listed.skipped[0].name, "Corrupt Panel");
+        // serde names the field that made the corrupt widget undecodable.
+        assert!(listed.skipped[0].error.contains("label"));
+
+        // Skipping never deletes user data: both rows are still on disk, and
+        // the legacy `list_all` wrapper returns just the decodable ones.
+        let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM miniapps")
+            .fetch_one(pool.as_ref())
+            .await
+            .unwrap();
+        assert_eq!(total, 2);
+        let legacy = list_all(&pool).await.unwrap();
+        assert_eq!(legacy.len(), 1);
+        assert_eq!(legacy[0].id, "good");
+    }
+
     /// A non-empty `os` array round-trips through the JSON column, and
     /// swapping it for `None` clears the stored value (the ON CONFLICT
     /// clause covers `os_json`).
@@ -825,6 +891,7 @@ mod sqlite_integration_tests {
                 },
                 on_value: Some("connected".into()),
             }),
+            pauses_polling_of: Vec::new(),
             style: None,
         }];
         upsert(&pool, &rec).await.unwrap();
@@ -857,6 +924,7 @@ mod sqlite_integration_tests {
     #[test]
     fn value_widget_variants_camelcase_and_round_trip() {
         let slider = MiniAppWidgetRecord::Slider {
+            default_value: None,
             id: "s1".into(),
             layout: WidgetLayoutRecord {
                 x: 16.0,
@@ -897,6 +965,7 @@ mod sqlite_integration_tests {
             max: 100.0,
             step: 1.0,
             unit: None,
+            default_value: None,
         };
         let json = serde_json::to_value(&bare).unwrap();
         assert!(json.get("unit").is_none());
@@ -904,6 +973,7 @@ mod sqlite_integration_tests {
         assert!(json.get("targetArtifact").is_none());
 
         let select = MiniAppWidgetRecord::Select {
+            default_value: None,
             id: "sel1".into(),
             layout: WidgetLayoutRecord {
                 x: 0.0,
@@ -935,6 +1005,7 @@ mod sqlite_integration_tests {
         assert_eq!(back, select);
 
         let checklist = MiniAppWidgetRecord::Checklist {
+            default_value: None,
             id: "chk1".into(),
             layout: WidgetLayoutRecord {
                 x: 0.0,
@@ -1004,10 +1075,12 @@ mod sqlite_integration_tests {
             numeric_thresholds: Some(vec![
                 NumericThresholdRecord {
                     from: 85.0,
+                    from_variable: None,
                     color: Some("var(--color-danger)".into()),
                 },
                 NumericThresholdRecord {
                     from: 60.0,
+                    from_variable: None,
                     color: Some("var(--app-color-edit)".into()),
                 },
             ]),
@@ -1058,6 +1131,7 @@ mod sqlite_integration_tests {
             interval_ms: 5000,
             mapping,
             history_depth: 30,
+            visible_bars: None,
             unit: None,
         };
         let json = serde_json::to_value(&sparkline).unwrap();

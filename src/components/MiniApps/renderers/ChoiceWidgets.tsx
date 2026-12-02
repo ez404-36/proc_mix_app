@@ -1,5 +1,10 @@
+import { Dropdown } from "../../Dropdown";
 import { ArtifactContext, optionValueFor } from "./shared";
 import type { MiniAppWidget as WidgetSpec } from "../../../types";
+import {
+  resolveChecklistDefault,
+  resolveSelectDefault,
+} from "../../../utils/miniappValueDefaults";
 import { resolveArtifactValues } from "../../../utils/resolveArtifactValues";
 import type { ReactElement } from "react";
 
@@ -21,36 +26,43 @@ export function SelectWidget({
   const projectionTarget = widget.targetArtifact ?? "";
   const storageKey =
     projectionTarget.trim() !== "" ? projectionTarget : widget.name;
-  const stored = artifactValues[storageKey] ?? "";
+  // Unset falls back to the widget's RESOLVED default (the same value the
+  // runner seeded the map with), then to "" — an unset artifact input. A
+  // STALE stored value (the option was renamed/removed) renders as
+  // UNSELECTED too: the old native `<select>` showed "" for it, and the
+  // Dropdown would otherwise echo the raw stale value in the trigger.
+  const rawStored = artifactValues[storageKey] ?? resolveSelectDefault(widget);
+  const knownValues = new Set(widget.options.map(optionValueFor));
+  const stored = knownValues.has(rawStored) ? rawStored : "";
   const resolvedLabel = resolveArtifactValues(
     widget.label,
     valuesMap,
     artifactNames,
   );
+  // The app's own Dropdown (portal popup, themed trigger) — NOT a native
+  // `<select>`: its option popup is OS-drawn and cannot follow the dark
+  // tokens, which is exactly what the editor's forms already avoid via the
+  // same component. The explicit "—" option preserves the unset state.
   return (
     <div className="miniapp-widget__select">
       <span className="miniapp-widget__label">{resolvedLabel}</span>
-      <div className="miniapp-widget__select-wrap">
-        <select
-          className="input miniapp-widget__select-input"
-          value={stored}
-          aria-label={resolvedLabel}
-          onChange={(event) => {
-            onArtifactChange(storageKey, event.target.value);
-          }}
-        >
-          <option value="">—</option>
-          {widget.options.map((option, index) => (
-            <option key={index} value={optionValueFor(option)}>
-              {option.label}
-            </option>
-          ))}
-        </select>
-        {/* Custom caret: the native arrow is theme-locked by the webview
-            (GTK/UA palette), so it cannot follow the dark tokens. Drawn with
-            border colours so it reads in both themes. */}
-        <span className="miniapp-widget__select-caret" aria-hidden="true" />
-      </div>
+      <Dropdown
+        className="miniapp-widget__select-trigger"
+        value={stored}
+        options={[
+          { value: "", label: "—" },
+          ...widget.options.map((option) => ({
+            value: optionValueFor(option),
+            label:
+              option.label.trim() !== "" ? option.label : optionValueFor(option),
+          })),
+        ]}
+        placeholder={"—"}
+        ariaLabel={resolvedLabel}
+        onChange={(value) => {
+          onArtifactChange(storageKey, value);
+        }}
+      />
     </div>
   );
 }
@@ -71,7 +83,7 @@ export function ChecklistWidget({
   const projectionTarget = widget.targetArtifact ?? "";
   const storageKey =
     projectionTarget.trim() !== "" ? projectionTarget : widget.name;
-  const stored = artifactValues[storageKey] ?? "";
+  const stored = artifactValues[storageKey] ?? resolveChecklistDefault(widget);
   const checked = new Set(
     stored.length > 0 ? stored.split(",").map((part) => part.trim()) : [],
   );

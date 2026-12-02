@@ -1,7 +1,11 @@
 import { Dropdown } from "../../Dropdown";
 import { ReactElement, useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { StatusResult, applyStatusMapping } from "../../../services/miniappStatusPoller";
+import {
+  StatusResult,
+  applyStatusMapping,
+  resolveNumericThresholdVariables,
+} from "../../../services/miniappStatusPoller";
 import { MiniAppAction, MiniAppHttpSpec, Shell, StatusMapping, StatusSource } from "../../../types";
 import { StatusProbeResultRecord, runStatusProbe } from "../../../utils/miniappRepository";
 import { MiniAppValidationIssue, findIssue } from "../../../utils/validateMiniApp";
@@ -16,6 +20,14 @@ import { FieldHint } from "./fields";
 export interface StatusConfigFieldsProps {
   source: StatusSource;
   intervalMs: number;
+  /**
+   * The panel's initial `${name}` values (artifacts + value widgets, via
+   * `widgetDefaultValues`). The tester substitutes them into the probe the
+   * same way the runner will, so a probe referencing `${threshold}` behaves
+   * in the editor exactly as it will at run time instead of failing with a
+   * missing-variable error.
+   */
+  probeValues: Readonly<Record<string, string>>;
   /**
    * Optional mapping for the "Test probe now" live preview. Status-backed
    * widgets pass their mapping; the `table` widget omits it (it has none —
@@ -35,6 +47,7 @@ export function StatusConfigFields({
   source,
   intervalMs,
   mapping,
+  probeValues,
   commandOptions,
   artifactNames,
   issues,
@@ -54,7 +67,11 @@ export function StatusConfigFields({
         onChange={onSource}
       />
 
-      <StatusProbeTester source={source} mapping={mapping} />
+      <StatusProbeTester
+        source={source}
+        mapping={mapping}
+        variableValues={probeValues}
+      />
 
       {/* `<div class="form-field">` + `aria-label`, not a `<label>`: the
           field carries a `<p class="form-hint">`, and a `<p>` inside a
@@ -80,9 +97,11 @@ export function StatusConfigFields({
 export function StatusProbeTester({
   source,
   mapping,
+  variableValues,
 }: {
   source: StatusSource;
   mapping?: StatusMapping;
+  variableValues: Readonly<Record<string, string>>;
 }): ReactElement {
   const { t } = useTranslation();
   const [running, setRunning] = useState(false);
@@ -94,7 +113,7 @@ export function StatusProbeTester({
     setError(null);
     void (async (): Promise<void> => {
       try {
-        const probeResult = await runStatusProbe(source);
+        const probeResult = await runStatusProbe(source, variableValues);
         setResult(probeResult);
       } catch (err) {
         setResult(null);
@@ -103,12 +122,25 @@ export function StatusProbeTester({
         setRunning(false);
       }
     })();
-  }, [source]);
+  }, [source, variableValues]);
 
   const preview = useMemo(() => {
-    if (result === null) return null;
-    return mapping === undefined ? null : applyStatusMapping(result, mapping);
-  }, [result, mapping]);
+    if (result === null || mapping === undefined) return null;
+    // Mirror the poller: numeric thresholds may reference a live variable
+    // (`fromVariable`) — resolve it against the SAME default values the
+    // probe just ran with.
+    const effectiveMapping: StatusMapping =
+      mapping.mode === "numeric"
+        ? {
+            ...mapping,
+            numericThresholds: resolveNumericThresholdVariables(
+              mapping.numericThresholds,
+              variableValues,
+            ) as StatusMapping["numericThresholds"],
+          }
+        : mapping;
+    return applyStatusMapping(result, effectiveMapping);
+  }, [result, mapping, variableValues]);
 
   return (
     <div className="form-field">

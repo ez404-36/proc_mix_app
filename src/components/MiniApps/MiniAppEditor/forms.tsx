@@ -3,7 +3,8 @@ import { Dropdown } from "../../Dropdown";
 import { ReactElement, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { MiniAppWidget, TextStyle } from "../../../types";
-import { FIELD_ARTIFACT_PERSIST, FIELD_ARTIFACT_VALUE, FIELD_COLUMNS, FIELD_CONFIRM, FIELD_GAUGE_MAX, FIELD_GAUGE_MIN, FIELD_HISTORY_DEPTH, FIELD_LABEL, FIELD_MAX_LINES, FIELD_OPTIONS, FIELD_ROW_ACTIONS, FIELD_SLIDER_MAX, FIELD_SLIDER_MIN, FIELD_SLIDER_STEP, FIELD_TARGET_ARTIFACT, FIELD_TEXT_CONTENT, FIELD_URL, LOG_MAX_LINES_MAX, LOG_MAX_LINES_MIN, MiniAppValidationIssue, TABLE_ROW_ACTIONS_MAX, findIssue } from "../../../utils/validateMiniApp";
+import { FIELD_ARTIFACT_PERSIST, FIELD_ARTIFACT_VALUE, FIELD_COLUMNS, FIELD_CONFIRM, FIELD_GAUGE_MAX, FIELD_GAUGE_MIN, FIELD_HISTORY_DEPTH, FIELD_LABEL, FIELD_MAX_LINES, FIELD_PAUSE_TARGETS, FIELD_OPTIONS, FIELD_ROW_ACTIONS, FIELD_SLIDER_DEFAULT, FIELD_SLIDER_MAX, FIELD_SPARKLINE_VISIBLE, FIELD_SLIDER_MIN, FIELD_SLIDER_STEP, FIELD_TARGET_ARTIFACT, FIELD_TEXT_CONTENT, FIELD_URL, FIELD_VALUE_DEFAULT, LOG_MAX_LINES_MAX, LOG_MAX_LINES_MIN, MiniAppValidationIssue, TABLE_ROW_ACTIONS_MAX, findIssue } from "../../../utils/validateMiniApp";
+import { MINIAPP_POLLABLE_KINDS } from "../../../utils/validateMiniApp";
 import { DropdownOption } from "../../Dropdown";
 import { CheckIcon, FileIcon, PlusIcon, RunIcon, StatusCheckIcon, TrashIcon } from "../../icons";
 import { ToggleSwitch } from "../../ToggleSwitch";
@@ -14,6 +15,7 @@ import { DEFAULT_INTERVAL_MS, LinkFormProps, LogViewerFormProps } from "./consta
 import { AlignSelector, FieldHint, LabelField, NumberField, TargetArtifactField, WidgetStyleFields } from "./fields";
 import { MappingEditor, NotifyEditor } from "./mappingNotify";
 import { ActionEditor, StatusConfigFields } from "./sourceEditors";
+import { resolveSliderDefault } from "../../../utils/miniappValueDefaults";
 
 export function widgetKindGlyph(kind: MiniAppWidget["kind"]): ReactElement {
   switch (kind) {
@@ -65,6 +67,10 @@ export interface WidgetFormProps {
   widget: MiniAppWidget;
   commandOptions: ReadonlyArray<DropdownOption>;
   artifactNames: ReadonlyArray<string>;
+  /** Initial `${name}` values for the probe tester (see `StatusConfigFields`). */
+  probeValues: Readonly<Record<string, string>>;
+  /** The whole panel (for toggle poll-pause target picking). */
+  allWidgets: ReadonlyArray<MiniAppWidget>;
   issues: ReadonlyArray<MiniAppValidationIssue>;
   onChange: (
     updater: (w: MiniAppWidget) => MiniAppWidget,
@@ -76,6 +82,8 @@ export function WidgetForm({
   widget,
   commandOptions,
   artifactNames,
+  probeValues,
+  allWidgets,
   issues,
   onChange,
 }: WidgetFormProps): ReactElement | null {
@@ -98,6 +106,8 @@ export function WidgetForm({
           widget={widget}
           commandOptions={commandOptions}
           artifactNames={artifactNames}
+          probeValues={probeValues}
+          allWidgets={allWidgets}
           issues={issues}
           onChange={onChange}
         />
@@ -109,6 +119,7 @@ export function WidgetForm({
           widget={widget}
           commandOptions={commandOptions}
           artifactNames={artifactNames}
+          probeValues={probeValues}
           issues={issues}
           onChange={onChange}
         />
@@ -159,6 +170,7 @@ export function WidgetForm({
           widget={widget}
           commandOptions={commandOptions}
           artifactNames={artifactNames}
+          probeValues={probeValues}
           issues={issues}
           onChange={onChange}
         />
@@ -170,6 +182,7 @@ export function WidgetForm({
           widget={widget}
           commandOptions={commandOptions}
           artifactNames={artifactNames}
+          probeValues={probeValues}
           issues={issues}
           onChange={onChange}
         />
@@ -181,6 +194,7 @@ export function WidgetForm({
           widget={widget}
           commandOptions={commandOptions}
           artifactNames={artifactNames}
+          probeValues={probeValues}
           issues={issues}
           onChange={onChange}
         />
@@ -192,6 +206,7 @@ export function WidgetForm({
           widget={widget}
           commandOptions={commandOptions}
           artifactNames={artifactNames}
+          probeValues={probeValues}
           issues={issues}
           onChange={onChange}
         />
@@ -305,6 +320,8 @@ export function ToggleWidgetForm({
   section,
   widget,
   commandOptions,
+  probeValues,
+  allWidgets,
   artifactNames,
   issues,
   onChange,
@@ -312,6 +329,8 @@ export function ToggleWidgetForm({
   section: WidgetFormSection;
   widget: Extract<MiniAppWidget, { kind: "toggle" }>;
   commandOptions: ReadonlyArray<DropdownOption>;
+  probeValues: Readonly<Record<string, string>>;
+  allWidgets: ReadonlyArray<MiniAppWidget>;
   artifactNames: ReadonlyArray<string>;
   issues: ReadonlyArray<MiniAppValidationIssue>;
   onChange: (
@@ -406,6 +425,7 @@ export function ToggleWidgetForm({
         mapping={widget.status.mapping}
         issues={issues}
         widgetId={widget.id}
+        artifactNames={artifactNames}
         onChange={(mapping, historyKey) =>
           onChange(
             (w) =>
@@ -439,6 +459,7 @@ export function ToggleWidgetForm({
             mapping={widget.status.mapping}
             commandOptions={commandOptions}
             artifactNames={artifactNames}
+            probeValues={probeValues}
             issues={issues}
             widgetId={widget.id}
             onSource={(source, historyKey) =>
@@ -497,6 +518,65 @@ export function ToggleWidgetForm({
             />
             <p className="form-hint">{t("miniapps.editor.onValueHint")}</p>
           </div>
+
+          {/* Poll-pause targets: while the switch is NOT on, the selected
+              widgets stop polling (frozen last value) and resume when it
+              flips back — the first-class "pause the readings log" control.
+              Only pollable kinds are offered, and never the toggle itself:
+              its own probe defines its position. */}
+          <div className="ma-editor__rules">
+            <span className="form-field__label">
+              {t("miniapps.editor.pauseTargets")}
+            </span>
+            <p className="form-hint">{t("miniapps.editor.pauseTargetsHint")}</p>
+            {allWidgets
+              .filter(
+                (candidate) =>
+                  candidate.id !== widget.id &&
+                  (MINIAPP_POLLABLE_KINDS as readonly string[]).includes(
+                    candidate.kind,
+                  ),
+              )
+              .map((candidate) => {
+                const targetLabel =
+                  candidate.label.trim() !== "" ? candidate.label : candidate.id;
+                const checked = (widget.pausesPollingOf ?? []).includes(
+                  candidate.id,
+                );
+                return (
+                  <label className="form-checkbox" key={candidate.id}>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={(e) => {
+                        const next = new Set(widget.pausesPollingOf ?? []);
+                        if (e.target.checked) next.add(candidate.id);
+                        else next.delete(candidate.id);
+                        const list = [...next];
+                        onChange(
+                          (w) =>
+                            w.kind === "toggle"
+                              ? {
+                                  ...w,
+                                  pausesPollingOf:
+                                    list.length > 0 ? list : undefined,
+                                }
+                              : w,
+                          `pauseTargets:${widget.id}`,
+                        );
+                      }}
+                    />
+                    <span>
+                      {t("miniapps.editor.widgetType." + candidate.kind)} ·{" "}
+                      {targetLabel}
+                    </span>
+                  </label>
+                );
+              })}
+            <FieldHint
+              issue={findIssue(issues, widget.id, FIELD_PAUSE_TARGETS)}
+            />
+          </div>
         </>
       ) : null}
     </>
@@ -506,6 +586,7 @@ export function StatusWidgetForm({
   section,
   widget,
   commandOptions,
+  probeValues,
   artifactNames,
   issues,
   onChange,
@@ -513,6 +594,7 @@ export function StatusWidgetForm({
   section: WidgetFormSection;
   widget: Extract<MiniAppWidget, { kind: "status" }>;
   commandOptions: ReadonlyArray<DropdownOption>;
+  probeValues: Readonly<Record<string, string>>;
   artifactNames: ReadonlyArray<string>;
   issues: ReadonlyArray<MiniAppValidationIssue>;
   onChange: (
@@ -543,6 +625,7 @@ export function StatusWidgetForm({
         mapping={widget.mapping}
         issues={issues}
         widgetId={widget.id}
+        artifactNames={artifactNames}
         onChange={(mapping, historyKey) =>
           onChange(
             (w) => (w.kind === "status" ? { ...w, mapping } : w),
@@ -587,6 +670,7 @@ export function StatusWidgetForm({
       mapping={widget.mapping}
       commandOptions={commandOptions}
       artifactNames={artifactNames}
+      probeValues={probeValues}
       issues={issues}
       widgetId={widget.id}
       onSource={(source, historyKey) =>
@@ -814,10 +898,35 @@ export function SliderWidgetForm({
             onChange((w) => (w.kind === "slider" ? { ...w, step } : w))
           }
         />
+        <NumberField
+          label={t("miniapps.editor.slider.defaultValue")}
+          value={resolveSliderDefault(widget)}
+          min={Math.min(widget.min, widget.max)}
+          max={Math.max(widget.min, widget.max)}
+          onChange={(value) =>
+            onChange(
+              (w) =>
+                w.kind === "slider" ? { ...w, defaultValue: value } : w,
+              `sliderDefault:${widget.id}`,
+            )
+          }
+        />
       </div>
       <FieldHint
-        issue={findIssue(issues, widget.id, FIELD_SLIDER_STEP)}
-        hint={t("miniapps.editor.slider.stepHint")}
+        issue={undefined}
+        hint={t("miniapps.editor.slider.defaultValueHint")}
+      />
+      <FieldHint
+        issue={
+          findIssue(issues, widget.id, FIELD_SLIDER_STEP) ??
+          findIssue(issues, widget.id, FIELD_SLIDER_DEFAULT)
+        }
+        hint={t(
+          findIssue(issues, widget.id, FIELD_SLIDER_DEFAULT) !== undefined
+            ? "miniapps.editor.validation.sliderDefaultRange"
+            : "miniapps.editor.slider.stepHint",
+          findIssue(issues, widget.id, FIELD_SLIDER_DEFAULT)?.params,
+        )}
       />
       <div className="form-field">
         <span className="form-field__label">
@@ -933,6 +1042,21 @@ export function ChoiceWidgetForm({
         : w,
     );
   };
+  // The runtime value an option writes (mirrors the renderer's
+  // `optionValueFor`): an empty `value` falls back to the label.
+  const valueOf = (option: { value: string; label: string }): string =>
+    option.value.trim() !== "" ? option.value : option.label;
+  const defaultChecks = useMemo(
+    () =>
+      new Set(
+        (widget.defaultValue ?? "")
+          .split(",")
+          .map((token) => token.trim())
+          .filter((token) => token !== ""),
+      ),
+    [widget.defaultValue],
+  );
+  const defaultIssue = findIssue(issues, widget.id, FIELD_VALUE_DEFAULT);
 
   return (
     <>
@@ -967,6 +1091,88 @@ export function ChoiceWidgetForm({
           )
         }
       />
+      {widget.kind === "select" ? (
+        <div className="form-field">
+          <span className="form-field__label">
+            {t("miniapps.editor.choice.defaultValue")}
+          </span>
+          <Dropdown
+            value={widget.defaultValue ?? ""}
+            options={[
+              { value: "", label: t("miniapps.editor.choice.defaultNone") },
+              ...widget.options.map((option) => ({
+                value: valueOf(option),
+                label: option.label.trim() !== "" ? option.label : valueOf(option),
+              })),
+            ]}
+            onChange={(value) =>
+              onChange(
+                (w) =>
+                  w.kind === "select"
+                    ? { ...w, defaultValue: value === "" ? undefined : value }
+                    : w,
+                `selectDefault:${widget.id}`,
+              )
+            }
+            ariaLabel={t("miniapps.editor.choice.defaultValue")}
+          />
+          <FieldHint
+            issue={defaultIssue}
+            hint={
+              defaultIssue !== undefined
+                ? undefined
+                : t("miniapps.editor.choice.defaultValueHint")
+            }
+          />
+        </div>
+      ) : (
+        <div className="ma-editor__rules">
+          <span className="form-field__label">
+            {t("miniapps.editor.checklist.defaultChecks")}
+          </span>
+          <p className="form-hint">
+            {t("miniapps.editor.checklist.defaultChecksHint")}
+          </p>
+          {widget.options.map((option, index) => {
+            const value = valueOf(option);
+            return (
+              <label className="form-checkbox" key={index}>
+                <input
+                  type="checkbox"
+                  checked={defaultChecks.has(value)}
+                  onChange={(e) => {
+                    const next = new Set(defaultChecks);
+                    if (e.target.checked) next.add(value);
+                    else next.delete(value);
+                    const joined = [...next].join(", ");
+                    onChange(
+                      (w) =>
+                        w.kind === "checklist"
+                          ? {
+                              ...w,
+                              defaultValue: joined === "" ? undefined : joined,
+                            }
+                          : w,
+                      `checklistDefault:${widget.id}`,
+                    );
+                  }}
+                />
+                <span>
+                  {option.label.trim() !== "" ? option.label : value}
+                </span>
+              </label>
+            );
+          })}
+          <FieldHint
+            issue={defaultIssue}
+            hint={
+              defaultIssue !== undefined
+                ? undefined
+                : t("miniapps.editor.checklist.defaultChecksHint")
+            }
+          />
+        </div>
+      )}
       <div className="ma-editor__rules">
         <span className="form-field__label">
           {t("miniapps.editor.options")}
@@ -1052,6 +1258,7 @@ export interface NumericWidgetFormProps {
   section: WidgetFormSection;
   widget: Extract<MiniAppWidget, { kind: "gauge" | "sparkline" }>;
   commandOptions: ReadonlyArray<DropdownOption>;
+  probeValues: Readonly<Record<string, string>>;
   artifactNames: ReadonlyArray<string>;
   issues: ReadonlyArray<MiniAppValidationIssue>;
   onChange: (
@@ -1063,6 +1270,7 @@ export function NumericWidgetForm({
   section,
   widget,
   commandOptions,
+  probeValues,
   artifactNames,
   issues,
   onChange,
@@ -1127,10 +1335,35 @@ export function NumericWidgetForm({
                 )
               }
             />
-            <FieldHint
-              issue={findIssue(issues, widget.id, FIELD_HISTORY_DEPTH)}
-              hint={t("miniapps.editor.sparkline.historyDepthHint")}
+            <NumberField
+              label={t("miniapps.editor.sparkline.visibleBars")}
+              value={widget.visibleBars ?? 20}
+              min={1}
+              max={120}
+              onChange={(visibleBars) =>
+                onChange(
+                  (w) =>
+                    w.kind === "sparkline" ? { ...w, visibleBars } : w,
+                  `visibleBars:${widget.id}`,
+                )
+              }
             />
+            <FieldHint
+              issue={
+                findIssue(issues, widget.id, FIELD_HISTORY_DEPTH) ??
+                findIssue(issues, widget.id, FIELD_SPARKLINE_VISIBLE)
+              }
+              hint={t(
+                findIssue(issues, widget.id, FIELD_SPARKLINE_VISIBLE) !==
+                  undefined
+                  ? "miniapps.editor.validation.sparklineVisibleRange"
+                  : "miniapps.editor.sparkline.historyDepthHint",
+                findIssue(issues, widget.id, FIELD_SPARKLINE_VISIBLE)?.params,
+              )}
+            />
+            <p className="form-hint">
+              {t("miniapps.editor.sparkline.visibleBarsHint")}
+            </p>
           </>
         )}
         <div className="form-field">
@@ -1164,6 +1397,7 @@ export function NumericWidgetForm({
         mapping={widget.mapping}
         issues={issues}
         widgetId={widget.id}
+        artifactNames={artifactNames}
         onChange={(mapping, historyKey) =>
           onChange(
             (w) =>
@@ -1183,6 +1417,7 @@ export function NumericWidgetForm({
       mapping={widget.mapping}
       commandOptions={commandOptions}
       artifactNames={artifactNames}
+      probeValues={probeValues}
       issues={issues}
       widgetId={widget.id}
       onSource={(source, historyKey) =>
@@ -1222,6 +1457,7 @@ export interface TableWidgetFormProps {
   section: WidgetFormSection;
   widget: Extract<MiniAppWidget, { kind: "table" }>;
   commandOptions: ReadonlyArray<DropdownOption>;
+  probeValues: Readonly<Record<string, string>>;
   artifactNames: ReadonlyArray<string>;
   issues: ReadonlyArray<MiniAppValidationIssue>;
   onChange: (
@@ -1233,6 +1469,7 @@ export function TableWidgetForm({
   section,
   widget,
   commandOptions,
+  probeValues,
   artifactNames,
   issues,
   onChange,
@@ -1588,6 +1825,7 @@ export function TableWidgetForm({
       intervalMs={widget.intervalMs}
       commandOptions={commandOptions}
       artifactNames={artifactNames}
+      probeValues={probeValues}
       issues={issues}
       widgetId={widget.id}
       onSource={(source, historyKey) =>
@@ -1606,6 +1844,7 @@ export function LogViewerForm({
   section,
   widget,
   commandOptions,
+  probeValues,
   artifactNames,
   issues,
   onChange,
@@ -1671,6 +1910,7 @@ export function LogViewerForm({
         // badge implying rules that do not exist).
         commandOptions={commandOptions}
         artifactNames={artifactNames}
+        probeValues={probeValues}
         issues={issues}
         widgetId={widget.id}
         onSource={(source, historyKey) =>

@@ -324,6 +324,7 @@ export interface LogViewerFormProps {
   section: WidgetFormSection;
   widget: Extract<MiniAppWidget, { kind: "log-viewer" }>;
   commandOptions: ReadonlyArray<DropdownOption>;
+  probeValues: Readonly<Record<string, string>>;
   artifactNames: ReadonlyArray<string>;
   issues: ReadonlyArray<MiniAppValidationIssue>;
   onChange: (

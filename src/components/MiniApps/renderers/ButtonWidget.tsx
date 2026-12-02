@@ -1,4 +1,3 @@
-import { ToggleWidget } from "./ToggleWidget";
 import { ArtifactContext, BrokenRefMarker, buttonStyleFor, isActionRunnable, runWidgetAction } from "./shared";
 import { useCommandStore } from "../../../stores/commandStore";
 import type { MiniAppWidget as WidgetSpec } from "../../../types";
