@@ -16,7 +16,7 @@ beforeEach(() => {
     commandEditorDirty: false,
     commandEditorTarget: null,
     miniappEditorDirty: false,
-    miniappEditorId: null,
+    miniappEditorTarget: null,
     pendingNavigation: null,
     consolePosition: "bottom",
     consoleFullscreen: false,
@@ -165,7 +165,7 @@ describe("uiStore.requestNavigation (miniapp-editor dirty guard)", () => {
     useUIStore.setState({
       currentView: "miniapp-editor",
       miniappEditorDirty: true,
-      miniappEditorId: "ma-1",
+      miniappEditorTarget: { mode: "edit", miniappId: "ma-1" },
       pendingNavigation: "miniapps",
     });
     useUIStore.getState().confirmPendingNavigation();
@@ -173,14 +173,14 @@ describe("uiStore.requestNavigation (miniapp-editor dirty guard)", () => {
     expect(s.currentView).toBe("miniapps");
     expect(s.pendingNavigation).toBeNull();
     expect(s.miniappEditorDirty).toBe(false);
-    expect(s.miniappEditorId).toBeNull();
+    expect(s.miniappEditorTarget).toBeNull();
   });
 
   it("confirmPendingNavigation leaves the OTHER editor's state untouched", () => {
     useUIStore.setState({
       currentView: "miniapp-editor",
       miniappEditorDirty: true,
-      miniappEditorId: "ma-1",
+      miniappEditorTarget: { mode: "edit", miniappId: "ma-1" },
       commandEditorTarget: { mode: "edit", commandId: "c-1" },
       pendingNavigation: "miniapps",
     });

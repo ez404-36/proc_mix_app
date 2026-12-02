@@ -678,10 +678,13 @@ describe("applyImport", () => {
       id: "NEW-MA",
     }));
 
-    // A file written by a NEWER ProcMix with a fifth widget kind. The envelope
-    // guard accepts it (it validates only the mini-app's outer shape), so it
-    // reaches `remapWidget` — which used to fall off the end of its switch and
-    // return `undefined`, crashing the caller's destructure.
+    // A file written by a NEWER ProcMix with a widget kind this build has
+    // never heard of. The envelope guard accepts it (it validates only the
+    // mini-app's outer shape), so it reaches `remapWidget` — which used to
+    // fall off the end of its switch and return `undefined`, crashing the
+    // caller's destructure. MUST stay a kind that does NOT exist: using a
+    // known kind here would silently stop covering the pass-through path the
+    // moment that kind shipped (that is exactly how this test once broke).
     const parsed = parseEnvelope(
       JSON.stringify({
         version: EXPORT_VERSION,
@@ -697,9 +700,9 @@ describe("applyImport", () => {
             widgets: [
               {
                 id: "w-future",
-                kind: "gauge",
+                kind: "hologram",
                 layout: { x: 8, y: 8, w: 120, h: 64 },
-                label: "Gauge",
+                label: "Hologram",
               },
             ],
           },
@@ -719,8 +722,56 @@ describe("applyImport", () => {
       label: string;
     };
     expect(raw.id).toBe("w-future");
+    expect(raw.kind).toBe("hologram");
+    expect(raw.label).toBe("Hologram");
+  });
+
+  it("does not abort the panel when a KNOWN widget is truncated (C3 sibling)", () => {
+    createCommandMock.mockReturnValue(command("NEW-CMD"));
+    createMiniAppMock.mockImplementation((input: unknown) => ({
+      ...(input as MiniApp),
+      id: "NEW-MA",
+    }));
+
+    // A KNOWN kind whose required fields are missing (a hand-edited file).
+    // `remapWidget` must not dereference the absent `source` — the widget
+    // passes through verbatim and the panel still imports.
+    const parsed = parseEnvelope(
+      JSON.stringify({
+        version: EXPORT_VERSION,
+        exportedAt: "2026-01-01T00:00:00.000Z",
+        commands: [],
+        workflows: [],
+        miniapps: [
+          {
+            id: "m1",
+            name: "truncated",
+            panelSize: { w: 400, h: 320 },
+            tags: [],
+            widgets: [
+              {
+                id: "w-truncated",
+                kind: "gauge",
+                layout: { x: 8, y: 8, w: 120, h: 64 },
+                label: "Gauge",
+              },
+            ],
+          },
+        ],
+      }),
+    );
+
+    const result = applyImport(parsed);
+
+    expect(result.miniappsFailed).toBe(0);
+    expect(result.miniapps).toBe(1);
+    const maInput = createMiniAppMock.mock.calls[0]?.[0] as MiniApp;
+    const raw = maInput.widgets[0] as unknown as {
+      id: string;
+      kind: string;
+    };
+    expect(raw.id).toBe("w-truncated");
     expect(raw.kind).toBe("gauge");
-    expect(raw.label).toBe("Gauge");
   });
 
   it("does not abort the whole import when a mini-app is malformed (C3)", () => {

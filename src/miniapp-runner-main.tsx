@@ -12,6 +12,12 @@ import "./i18n";
 import { MiniAppWindowApp } from "./components/MiniApps/MiniAppWindowApp";
 import { installContextMenuGuard } from "./utils/contextMenuGuard";
 
+// The static boot loader in `miniapp-runner.html` has been on screen while
+// this module graph was loading (the slow phase under `tauri dev`); flip its
+// label to the mounting stage right before React replaces it. See
+// `types/bootStage.d.ts`.
+window.__bootStage?.("mount");
+
 // Entry point for a standalone Mini-App runner window (`miniapp-runner.html`,
 // window label `miniapp-<id>`). Mounts ONLY the runner + its prompt
 // singletons — see MiniAppWindowApp. Separate from `main.tsx` (the full app)

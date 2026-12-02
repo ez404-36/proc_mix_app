@@ -1,556 +1,6 @@
-// CRUD operations for the `miniapps` table.
-//
-// The wire-format struct `MiniAppRecord` mirrors the TypeScript `MiniApp`
-// type (see `src/types/miniapp.ts`) and crosses the Tauri IPC boundary via
-// `list_miniapps`, `get_miniapp`, `save_miniapp`, and `delete_miniapp`
-// (registered in lib.rs). All field names are serialised in camelCase to
-// match the JS-side shape; the regression tests at the bottom of this file
-// enforce that contract. The `widgets` / `tags` / `os` columns are
-// persisted as JSON-encoded TEXT columns and decoded on read — exactly the
-// pattern used by `storage::workflows` for its `nodes_json` / `edges_json`.
+use std::collections::BTreeMap;
 
-use std::collections::HashMap;
-
-use serde::{Deserialize, Serialize};
-use sqlx::Row;
-
-use crate::storage::commands::VariableSpec;
-use crate::storage::DbPool;
-
-/// What a button / toggle runs, or what a status probe executes. A
-/// `commandRef` reuses an existing global command from the library (exactly
-/// like a workflow `command` node); an `inline` carries a self-contained
-/// script so a mini-app can be autonomous. Mirrors the TS `MiniAppAction`
-/// discriminated union (`kind`-tagged, camelCase on the wire).
-///
-/// NOTE: serde's container-level `renameAll` on an enum renames VARIANTS
-/// only (`CommandRef` → `commandRef`); the fields of a struct variant need
-/// their own per-variant `renameAll` to camelCase (`command_id` →
-/// `commandId`). The wire-format tests at the bottom enforce this.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase", tag = "kind")]
-pub enum MiniAppActionRecord {
-    #[serde(rename_all = "camelCase")]
-    CommandRef { command_id: String },
-    #[serde(rename_all = "camelCase")]
-    Inline {
-        name: String,
-        script: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        shell: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        args: Option<Vec<String>>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        working_dir: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        env: Option<HashMap<String, String>>,
-        #[serde(default)]
-        run_as_admin: bool,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        variables: Option<Vec<VariableSpec>>,
-    },
-}
-
-/// Source a status / toggle-state probe runs. Same `kind`-tagged shape as
-/// [`MiniAppActionRecord`], but the `inline` variant carries only the
-/// fields a headless status probe needs (script + optional shell + optional
-/// variables). Mirrors the TS `StatusSource` discriminated union.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase", tag = "kind")]
-pub enum StatusSourceRecord {
-    #[serde(rename_all = "camelCase")]
-    CommandRef { command_id: String },
-    #[serde(rename_all = "camelCase")]
-    Inline {
-        script: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        shell: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        variables: Option<Vec<VariableSpec>>,
-    },
-}
-
-/// Strategy used to compare a `StatusRuleRecord.match_value` against the
-/// probe's raw string. Mirrors the TS `StatusMapping.rules[].matchMode`
-/// union verbatim (lowercase on the wire via `rename_all`). The actual
-/// matching happens frontend-side (`miniappStatusPoller.ts`); this is a
-/// storage-only pass-through.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub enum MatchMode {
-    Exact,
-    Contains,
-    Regex,
-}
-
-/// One entry in a `mapped` status mapping: when the raw value satisfies
-/// `match_mode` (default `exact` equality) against `match`, the indicator
-/// shows `label` (and optional `color`). Mirrors the TS
-/// `StatusMapping.rules[]` element. `match` is a Rust keyword, so the field
-/// is `match_value` renamed to the wire name `match` (mirrors the
-/// `while_condition` → `while` rename in `LoopConfigRecord`).
-///
-/// `match_mode` is `#[serde(default, skip_serializing_if = "Option::is_none")]`
-/// so rules persisted before it existed still decode (`None`), and the
-/// frontend treats an absent value as `"exact"` — zero migration needed.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct StatusRuleRecord {
-    #[serde(rename = "match")]
-    pub match_value: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub match_mode: Option<MatchMode>,
-    pub label: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub color: Option<String>,
-}
-
-/// How a status value is derived from a probe's extracted result. `field`
-/// names an output-schema field (defaults to the return value); `mode` is
-/// `"raw"` (show the value verbatim) or `"mapped"` (look up `rules`).
-/// Mirrors the TS `StatusMapping`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct StatusMappingRecord {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub field: Option<String>,
-    pub mode: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rules: Option<Vec<StatusRuleRecord>>,
-}
-
-/// Optional poll config for a `toggle` widget: run `source` on
-/// `interval_ms` and map its result through `mapping` to reflect the
-/// toggle's live on/off state. Mirrors the TS `MiniAppWidget.status` (the
-/// toggle variant).
-///
-/// `on_value` names the status value that means "the switch is ON". It is
-/// `#[serde(default)]` so rows persisted before the field existed still
-/// decode (the frontend falls back to the legacy "probe succeeded"
-/// heuristic when it is absent).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct ToggleStatusRecord {
-    pub source: StatusSourceRecord,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub interval_ms: Option<u64>,
-    pub mapping: StatusMappingRecord,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub on_value: Option<String>,
-}
-
-/// Canvas placement of a widget: position (`x`, `y`) and size (`w`, `h`) in
-/// pixel coordinates (fractional during drag, hence `f64`). Mirrors the TS
-/// `WidgetLayout` interface. Every widget variant carries one so positions
-/// round-trip through SQLite with the widget JSON.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct WidgetLayoutRecord {
-    pub x: f64,
-    pub y: f64,
-    pub w: f64,
-    pub h: f64,
-}
-
-fn default_font_size() -> f64 {
-    14.0
-}
-
-fn default_text_align() -> String {
-    "left".to_string()
-}
-
-/// Typography styling for a `text` widget: font size (px), optional colour,
-/// bold / italic flags, and horizontal alignment (`left` / `center` /
-/// `right`). Mirrors the TS `TextStyle` interface. Persisted inside the
-/// widget JSON.
-///
-/// EVERY field carries its own `#[serde(default)]` so a PARTIAL `style`
-/// object (e.g. `{ "bold": true }`) still decodes — serde only applies the
-/// container-level default when the whole `style` key is absent, so
-/// per-field defaults are needed for partial-object back-fill. The `Default`
-/// impl agrees with the field defaults (14 px, no colour, not bold/italic,
-/// left-aligned) and backs the `#[serde(default)]` on the `Text` variant's
-/// `style` field so a widget persisted with NO `style` object at all also
-/// decodes — mirroring the `default_panel_size` back-fill.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct TextStyleRecord {
-    #[serde(default = "default_font_size")]
-    pub font_size: f64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub color: Option<String>,
-    #[serde(default)]
-    pub bold: bool,
-    #[serde(default)]
-    pub italic: bool,
-    #[serde(default = "default_text_align")]
-    pub align: String,
-}
-
-impl Default for TextStyleRecord {
-    fn default() -> Self {
-        TextStyleRecord {
-            font_size: default_font_size(),
-            color: None,
-            bold: false,
-            italic: false,
-            align: default_text_align(),
-        }
-    }
-}
-
-fn default_widget_variant() -> String {
-    "fill".to_string()
-}
-
-/// Visual styling for a `button` or `toggle` widget: optional colour and a
-/// fill/outline variant. Mirrors the TS `WidgetStyle` interface. Persisted
-/// inside the widget JSON.
-///
-/// EVERY field carries its own `#[serde(default)]` so a PARTIAL `style`
-/// object (e.g. `{ "variant": "outline" }`) still decodes — serde only
-/// applies the container-level default when the whole `style` key is
-/// absent, so per-field defaults are needed for partial-object back-fill.
-/// The `Default` impl agrees with the field defaults (no colour, fill
-/// variant). Unlike [`TextStyleRecord`], this style is itself `Option`al on
-/// the widget (`style: Option<WidgetStyleRecord>`), since a button/toggle
-/// with no `style` at all is a common, valid case — not a legacy row to
-/// back-fill.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct WidgetStyleRecord {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub color: Option<String>,
-    #[serde(default = "default_widget_variant")]
-    pub variant: String,
-}
-
-impl Default for WidgetStyleRecord {
-    fn default() -> Self {
-        WidgetStyleRecord {
-            color: None,
-            variant: default_widget_variant(),
-        }
-    }
-}
-
-/// Pixel dimensions of a mini-app's main panel (`w` × `h`). A property of the
-/// mini-app itself (not of any widget): the bordered rectangle widgets live
-/// inside, resizable via a corner handle, rendered by the runner at this size.
-/// Mirrors the TS `PanelSize` interface. Persisted as the `panel_size_json`
-/// TEXT column; `#[serde(default = "default_panel_size")]` back-fills the
-/// compact-control-panel default (`400×320`) for rows predating the column.
-fn default_panel_size() -> PanelSizeRecord {
-    PanelSizeRecord { w: 400.0, h: 320.0 }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct PanelSizeRecord {
-    pub w: f64,
-    pub h: f64,
-}
-
-/// One widget on a mini-app panel. `kind`-tagged discriminated union
-/// (`button` / `toggle` / `status` / `artifact`) so it round-trips the TS
-/// `MiniAppWidget` union exactly. Stored inside the `widgets` JSON column.
-///
-/// The `MiniAppActionRecord` fields are `Box`ed to keep the enum compact:
-/// `Toggle` carries two actions (each ~224 bytes incl. an inline-script
-/// `HashMap`), which would otherwise dominate the enum size and trip
-/// `clippy::large_enum_variant`. Serde (de)serialises `Box<T>` exactly like
-/// `T`, so the IPC/JSON wire format is unaffected.
-///
-/// Every variant carries a `layout: WidgetLayoutRecord` for canvas placement.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase", tag = "kind")]
-pub enum MiniAppWidgetRecord {
-    #[serde(rename_all = "camelCase")]
-    Button {
-        id: String,
-        layout: WidgetLayoutRecord,
-        label: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        icon: Option<String>,
-        action: Box<MiniAppActionRecord>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        style: Option<WidgetStyleRecord>,
-    },
-    #[serde(rename_all = "camelCase")]
-    Toggle {
-        id: String,
-        layout: WidgetLayoutRecord,
-        label: String,
-        on_action: Box<MiniAppActionRecord>,
-        off_action: Box<MiniAppActionRecord>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        status: Option<ToggleStatusRecord>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        style: Option<WidgetStyleRecord>,
-    },
-    #[serde(rename_all = "camelCase")]
-    Status {
-        id: String,
-        layout: WidgetLayoutRecord,
-        label: String,
-        source: StatusSourceRecord,
-        interval_ms: u64,
-        mapping: StatusMappingRecord,
-    },
-    #[serde(rename_all = "camelCase")]
-    Artifact {
-        id: String,
-        layout: WidgetLayoutRecord,
-        #[serde(default)]
-        name: String,
-        label: String,
-        value: String,
-        variant: String,
-        /// Persist this artifact's runtime value back to SQLite so it
-        /// survives an app restart. `#[serde(default)]` back-fills `false`
-        /// for rows persisted before this field existed — zero migration
-        /// needed. MUST NEVER be `true` when `variant == "secret"`; the
-        /// editor's `validateMiniApp` enforces this at authoring time and
-        /// the runner's write-back point re-checks it independently.
-        #[serde(default)]
-        persist: bool,
-    },
-    #[serde(rename_all = "camelCase")]
-    Text {
-        id: String,
-        layout: WidgetLayoutRecord,
-        label: String,
-        content: String,
-        #[serde(default)]
-        style: TextStyleRecord,
-    },
-}
-
-/// Materialised representation of a single mini-app as stored in SQLite and
-/// exchanged over IPC. The `widgets`, `tags`, and `os` columns are
-/// persisted as JSON-encoded TEXT columns (`widgets_json`, `tags_json`,
-/// `os_json`) and decoded on read. Mirrors the TS `MiniApp` interface.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct MiniAppRecord {
-    pub id: String,
-    pub name: String,
-    /// Optional i18next key for the display name, set only by built-in
-    /// seeds (mirrors `commands.name_key`). Persisted as the `name_key`
-    /// TEXT column; `None` for every user-created mini-app.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name_key: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    /// Optional i18next key for the display description. Same rules as
-    /// [`MiniAppRecord::name_key`]; persisted as `description_key`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description_key: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub icon: Option<String>,
-    #[serde(default)]
-    pub widgets: Vec<MiniAppWidgetRecord>,
-    pub tags: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub category_id: Option<String>,
-    pub favorite: bool,
-    pub created_at: String,
-    pub updated_at: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_run_at: Option<String>,
-    pub run_count: i64,
-    /// Optional target-OS restriction (`linux` / `macos` / `windows`).
-    /// `None` (the default) means the mini-app is universal. Persisted as
-    /// the `os_json` TEXT column (JSON-encoded array, NULL when absent).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub os: Option<Vec<String>>,
-    /// Pixel dimensions of the main panel. Persisted as the `panel_size_json`
-    /// TEXT column (JSON-encoded `{w,h}`). The serde default back-fills the
-    /// compact-control-panel size (`400×320`) for rows predating the column,
-    /// so the field is always populated after a read.
-    #[serde(default = "default_panel_size")]
-    pub panel_size: PanelSizeRecord,
-}
-
-/// Return every mini-app in insertion order (oldest first).
-pub async fn list_all(pool: &DbPool) -> Result<Vec<MiniAppRecord>, String> {
-    let rows = sqlx::query(
-        "SELECT id, name, name_key, description, description_key, icon, widgets_json, tags_json, \
-                category_id, favorite, created_at, updated_at, last_run_at, run_count, os_json, \
-                panel_size_json \
-         FROM miniapps \
-         ORDER BY created_at ASC",
-    )
-    .fetch_all(pool.as_ref())
-    .await
-    .map_err(|e| format!("list_all: {e}"))?;
-
-    rows.into_iter().map(row_to_record).collect()
-}
-
-/// Return the mini-app with the given id, or `None` if it does not exist.
-pub async fn get(pool: &DbPool, id: &str) -> Result<Option<MiniAppRecord>, String> {
-    let row = sqlx::query(
-        "SELECT id, name, name_key, description, description_key, icon, widgets_json, tags_json, \
-                category_id, favorite, created_at, updated_at, last_run_at, run_count, os_json, \
-                panel_size_json \
-         FROM miniapps \
-         WHERE id = ? \
-         LIMIT 1",
-    )
-    .bind(id)
-    .fetch_optional(pool.as_ref())
-    .await
-    .map_err(|e| format!("get: {e}"))?;
-
-    match row {
-        Some(row) => Ok(Some(row_to_record(row)?)),
-        None => Ok(None),
-    }
-}
-
-/// Insert a new mini-app or update an existing one (matched by `id`).
-pub async fn upsert(pool: &DbPool, rec: &MiniAppRecord) -> Result<(), String> {
-    let widgets_json =
-        serde_json::to_string(&rec.widgets).map_err(|e| format!("encode widgets: {e}"))?;
-    let tags_json = serde_json::to_string(&rec.tags).map_err(|e| format!("encode tags: {e}"))?;
-    let os_json = match &rec.os {
-        Some(os) => Some(serde_json::to_string(os).map_err(|e| format!("encode os: {e}"))?),
-        None => None,
-    };
-    let panel_size_json =
-        serde_json::to_string(&rec.panel_size).map_err(|e| format!("encode panel_size: {e}"))?;
-
-    sqlx::query(
-        "INSERT INTO miniapps ( \
-            id, name, name_key, description, description_key, icon, widgets_json, tags_json, \
-            category_id, favorite, created_at, updated_at, last_run_at, run_count, os_json, \
-            panel_size_json \
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
-         ON CONFLICT(id) DO UPDATE SET \
-            name = excluded.name, \
-            name_key = excluded.name_key, \
-            description = excluded.description, \
-            description_key = excluded.description_key, \
-            icon = excluded.icon, \
-            widgets_json = excluded.widgets_json, \
-            tags_json = excluded.tags_json, \
-            category_id = excluded.category_id, \
-            favorite = excluded.favorite, \
-            updated_at = excluded.updated_at, \
-            last_run_at = excluded.last_run_at, \
-            run_count = excluded.run_count, \
-            os_json = excluded.os_json, \
-            panel_size_json = excluded.panel_size_json",
-    )
-    .bind(&rec.id)
-    .bind(&rec.name)
-    .bind(&rec.name_key)
-    .bind(&rec.description)
-    .bind(&rec.description_key)
-    .bind(&rec.icon)
-    .bind(&widgets_json)
-    .bind(&tags_json)
-    .bind(&rec.category_id)
-    .bind(if rec.favorite { 1_i64 } else { 0_i64 })
-    .bind(&rec.created_at)
-    .bind(&rec.updated_at)
-    .bind(&rec.last_run_at)
-    .bind(rec.run_count)
-    .bind(&os_json)
-    .bind(&panel_size_json)
-    .execute(pool.as_ref())
-    .await
-    .map_err(|e| format!("upsert: {e}"))?;
-
-    Ok(())
-}
-
-/// Remove the mini-app with the given id. A missing id is not an error
-/// (matches the idempotent semantics used by `storage::workflows::delete`).
-pub async fn delete(pool: &DbPool, id: &str) -> Result<(), String> {
-    sqlx::query("DELETE FROM miniapps WHERE id = ?")
-        .bind(id)
-        .execute(pool.as_ref())
-        .await
-        .map_err(|e| format!("delete: {e}"))?;
-    Ok(())
-}
-
-fn row_to_record(row: sqlx::sqlite::SqliteRow) -> Result<MiniAppRecord, String> {
-    let widgets_json: String = row
-        .try_get("widgets_json")
-        .map_err(|e| format!("read widgets_json: {e}"))?;
-    let tags_json: String = row
-        .try_get("tags_json")
-        .map_err(|e| format!("read tags_json: {e}"))?;
-    let favorite_i: i64 = row
-        .try_get("favorite")
-        .map_err(|e| format!("read favorite: {e}"))?;
-
-    let widgets = serde_json::from_str::<Vec<MiniAppWidgetRecord>>(&widgets_json)
-        .map_err(|e| format!("decode widgets_json: {e}"))?;
-    let tags = serde_json::from_str::<Vec<String>>(&tags_json)
-        .map_err(|e| format!("decode tags_json: {e}"))?;
-    let os_json: Option<String> = row
-        .try_get("os_json")
-        .map_err(|e| format!("read os_json: {e}"))?;
-    let os = match os_json {
-        Some(s) => Some(
-            serde_json::from_str::<Vec<String>>(&s).map_err(|e| format!("decode os_json: {e}"))?,
-        ),
-        None => None,
-    };
-    // `panel_size_json` is NOT NULL with a column default, but a legacy row
-    // predating the column migration reads as NULL here (the ALTER back-fills
-    // the default for existing rows, so this is belt-and-braces). Fall back to
-    // the serde default shape rather than failing the whole read.
-    let panel_size_json: Option<String> = row
-        .try_get("panel_size_json")
-        .map_err(|e| format!("read panel_size_json: {e}"))?;
-    let panel_size = match panel_size_json {
-        Some(s) => {
-            serde_json::from_str::<PanelSizeRecord>(&s).unwrap_or_else(|_| default_panel_size())
-        }
-        None => default_panel_size(),
-    };
-
-    Ok(MiniAppRecord {
-        id: row.try_get("id").map_err(|e| format!("read id: {e}"))?,
-        name: row.try_get("name").map_err(|e| format!("read name: {e}"))?,
-        name_key: row
-            .try_get("name_key")
-            .map_err(|e| format!("read name_key: {e}"))?,
-        description: row
-            .try_get("description")
-            .map_err(|e| format!("read description: {e}"))?,
-        description_key: row
-            .try_get("description_key")
-            .map_err(|e| format!("read description_key: {e}"))?,
-        icon: row.try_get("icon").map_err(|e| format!("read icon: {e}"))?,
-        widgets,
-        tags,
-        category_id: row
-            .try_get("category_id")
-            .map_err(|e| format!("read category_id: {e}"))?,
-        favorite: favorite_i != 0,
-        created_at: row
-            .try_get("created_at")
-            .map_err(|e| format!("read created_at: {e}"))?,
-        updated_at: row
-            .try_get("updated_at")
-            .map_err(|e| format!("read updated_at: {e}"))?,
-        last_run_at: row
-            .try_get("last_run_at")
-            .map_err(|e| format!("read last_run_at: {e}"))?,
-        run_count: row
-            .try_get("run_count")
-            .map_err(|e| format!("read run_count: {e}"))?,
-        os,
-        panel_size,
-    })
-}
+use super::*;
 
 #[cfg(test)]
 mod wire_format_tests {
@@ -579,6 +29,7 @@ mod wire_format_tests {
                     action: Box::new(MiniAppActionRecord::CommandRef {
                         command_id: "cmd-connect".into(),
                     }),
+                    confirm: None,
                     style: None,
                 },
                 MiniAppWidgetRecord::Toggle {
@@ -610,6 +61,7 @@ mod wire_format_tests {
                         command_id: "cmd-off".into(),
                     }),
                     status: None,
+                    pauses_polling_of: Vec::new(),
                     style: None,
                 },
             ],
@@ -673,6 +125,7 @@ mod wire_format_tests {
                 field: None,
                 mode: "raw".into(),
                 rules: None,
+                numeric_thresholds: None,
             },
             on_value: Some("active".into()),
         };
@@ -715,6 +168,7 @@ mod wire_format_tests {
             action: Box::new(MiniAppActionRecord::CommandRef {
                 command_id: "cmd-1".into(),
             }),
+            confirm: None,
             style: None,
         };
         let json = serde_json::to_value(&button).unwrap();
@@ -1025,6 +479,7 @@ mod wire_format_tests {
             action: Box::new(MiniAppActionRecord::CommandRef {
                 command_id: "cmd-stop".into(),
             }),
+            confirm: None,
             style: Some(WidgetStyleRecord {
                 color: Some("var(--color-danger)".into()),
                 variant: "outline".into(),
@@ -1083,6 +538,70 @@ mod wire_format_tests {
         }
     }
 
+    /// A `button` widget's `confirm: None` must be ABSENT on the wire
+    /// (`skip_serializing_if`), and a panel persisted BEFORE the field
+    /// existed (or with no confirmation configured) must still decode with
+    /// `None` — zero migration for existing panels.
+    #[test]
+    fn button_confirm_none_is_absent_on_wire_and_decodes_back() {
+        let widget = MiniAppWidgetRecord::Button {
+            id: "w-btn".into(),
+            layout: WidgetLayoutRecord {
+                x: 0.0,
+                y: 0.0,
+                w: 200.0,
+                h: 60.0,
+            },
+            label: "Run".into(),
+            icon: None,
+            action: Box::new(MiniAppActionRecord::CommandRef {
+                command_id: "cmd-1".into(),
+            }),
+            confirm: None,
+            style: None,
+        };
+        let json = serde_json::to_value(&widget).unwrap();
+        // Negative: `None` must not leak as an explicit `null` — the field
+        // is skipped entirely, matching panels saved before it existed.
+        assert!(json.get("confirm").is_none());
+        // A legacy panel without the key decodes with `None`.
+        let back: MiniAppWidgetRecord = serde_json::from_value(json).unwrap();
+        assert_eq!(back, widget);
+        match back {
+            MiniAppWidgetRecord::Button { confirm, .. } => {
+                assert!(confirm.is_none());
+            }
+            _ => panic!("expected Button"),
+        }
+    }
+
+    /// A `button` widget with a `confirm` prompt round-trips it as a plain
+    /// camelCase `confirm` string (`${name}` refs are stored verbatim —
+    /// resolution happens frontend-side at click time).
+    #[test]
+    fn button_confirm_round_trips() {
+        let widget = MiniAppWidgetRecord::Button {
+            id: "w-btn".into(),
+            layout: WidgetLayoutRecord {
+                x: 0.0,
+                y: 0.0,
+                w: 200.0,
+                h: 60.0,
+            },
+            label: "Prune".into(),
+            icon: None,
+            action: Box::new(MiniAppActionRecord::CommandRef {
+                command_id: "cmd-prune".into(),
+            }),
+            confirm: Some("Prune ${target} now?".into()),
+            style: None,
+        };
+        let json = serde_json::to_value(&widget).unwrap();
+        assert_eq!(json["confirm"], "Prune ${target} now?");
+        let back: MiniAppWidgetRecord = serde_json::from_value(json).unwrap();
+        assert_eq!(back, widget);
+    }
+
     /// A `style` object with only `variant` set (no `color`) decodes with
     /// `color: None`, per `WidgetStyleRecord`'s per-field serde defaults.
     #[test]
@@ -1115,6 +634,26 @@ mod wire_format_tests {
         assert_eq!(style.variant, "fill");
         assert!(style.color.is_none());
     }
+
+    /// `MiniAppListResult` crosses the IPC boundary camelCase, mirroring the
+    /// TS `MiniAppListResult` interface in `miniappRepository`.
+    #[test]
+    fn list_result_serializes_camelcase() {
+        let result = MiniAppListResult {
+            miniapps: vec![sample()],
+            skipped: vec![SkippedMiniAppRow {
+                id: "future".into(),
+                name: "From the future".into(),
+                error: "unknown variant `holo`".into(),
+            }],
+        };
+        let json = serde_json::to_value(&result).unwrap();
+        assert!(json.get("miniapps").is_some());
+        assert!(json.get("skipped").is_some());
+        assert_eq!(json["skipped"][0]["id"], "future");
+        assert_eq!(json["skipped"][0]["name"], "From the future");
+        assert_eq!(json["skipped"][0]["error"], "unknown variant `holo`");
+    }
 }
 
 #[cfg(test)]
@@ -1131,7 +670,7 @@ mod sqlite_integration_tests {
             .connect_with(opts)
             .await
             .unwrap();
-        sqlx::raw_sql(include_str!("schema.sql"))
+        sqlx::raw_sql(include_str!("../schema.sql"))
             .execute(&pool)
             .await
             .unwrap();
@@ -1159,6 +698,7 @@ mod sqlite_integration_tests {
                 action: Box::new(MiniAppActionRecord::CommandRef {
                     command_id: "cmd-1".into(),
                 }),
+                confirm: None,
                 style: None,
             }],
             tags: vec!["x".into()],
@@ -1220,6 +760,51 @@ mod sqlite_integration_tests {
     async fn delete_missing_id_is_noop() {
         let pool = make_pool().await;
         delete(&pool, "does-not-exist").await.unwrap();
+    }
+
+    /// A row that fails record decode (here: a KNOWN widget kind with a
+    /// corrupt field — the "real corruption" path that `decode_widgets_json`
+    /// deliberately keeps failing) must not blank out the whole listing: it
+    /// is reported per-row via `skipped`, and the row itself stays untouched
+    /// in SQLite. The historical bug failed the entire `list` IPC on the
+    /// first such row while the renderer swallowed the error, so the library
+    /// tab looked empty even though every mini-app was still on disk.
+    /// (Unknown widget KINDS never reach this path — they are already
+    /// isolated per-widget by `decode_skips_unknown_widget_kinds`.)
+    #[tokio::test]
+    async fn list_all_detailed_reports_corrupt_row_as_skipped() {
+        let pool = make_pool().await;
+        upsert(&pool, &fixture("good", false)).await.unwrap();
+        sqlx::query(
+            "INSERT INTO miniapps \
+             (id, name, widgets_json, tags_json, favorite, created_at, updated_at, run_count) \
+             VALUES ('corrupt', 'Corrupt Panel', \
+                     '[{\"id\":\"w1\",\"kind\":\"button\",\"layout\":{\"x\":0,\"y\":0,\"w\":10,\"h\":10},\"action\":{\"kind\":\"commandRef\",\"commandId\":\"c1\"}}]', \
+                     '[]', 0, '2026-07-30T00:00:00Z', '2026-07-30T00:00:00Z', 0)",
+        )
+        .execute(pool.as_ref())
+        .await
+        .unwrap();
+
+        let listed = list_all_detailed(&pool).await.unwrap();
+        assert_eq!(listed.miniapps.len(), 1);
+        assert_eq!(listed.miniapps[0].id, "good");
+        assert_eq!(listed.skipped.len(), 1);
+        assert_eq!(listed.skipped[0].id, "corrupt");
+        assert_eq!(listed.skipped[0].name, "Corrupt Panel");
+        // serde names the field that made the corrupt widget undecodable.
+        assert!(listed.skipped[0].error.contains("label"));
+
+        // Skipping never deletes user data: both rows are still on disk, and
+        // the legacy `list_all` wrapper returns just the decodable ones.
+        let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM miniapps")
+            .fetch_one(pool.as_ref())
+            .await
+            .unwrap();
+        assert_eq!(total, 2);
+        let legacy = list_all(&pool).await.unwrap();
+        assert_eq!(legacy.len(), 1);
+        assert_eq!(legacy[0].id, "good");
     }
 
     /// A non-empty `os` array round-trips through the JSON column, and
@@ -1302,9 +887,11 @@ mod sqlite_integration_tests {
                     field: None,
                     mode: "raw".into(),
                     rules: None,
+                    numeric_thresholds: None,
                 },
                 on_value: Some("connected".into()),
             }),
+            pauses_polling_of: Vec::new(),
             style: None,
         }];
         upsert(&pool, &rec).await.unwrap();
@@ -1327,5 +914,558 @@ mod sqlite_integration_tests {
         upsert(&pool, &rec).await.unwrap();
         let loaded = get(&pool, "panel").await.unwrap().unwrap();
         assert_eq!(loaded.panel_size, PanelSizeRecord { w: 240.0, h: 200.0 });
+    }
+
+    // --- W1 value widgets: slider / select / checklist --------------------
+
+    /// The three value-widget variants camelCase on the wire
+    /// (`targetArtifact`, not `target_artifact`) and round-trip through
+    /// serde exactly like the rest of the union.
+    #[test]
+    fn value_widget_variants_camelcase_and_round_trip() {
+        let slider = MiniAppWidgetRecord::Slider {
+            default_value: None,
+            id: "s1".into(),
+            layout: WidgetLayoutRecord {
+                x: 16.0,
+                y: 16.0,
+                w: 180.0,
+                h: 48.0,
+            },
+            label: "Brightness".into(),
+            name: "brightnessLevel".into(),
+            target_artifact: Some("brightness".into()),
+            min: 10.0,
+            max: 100.0,
+            step: 5.0,
+            unit: Some("%".into()),
+        };
+        let json = serde_json::to_value(&slider).unwrap();
+        assert_eq!(json["kind"], "slider");
+        assert_eq!(json["targetArtifact"], "brightness");
+        assert_eq!(json["min"], 10.0);
+        assert_eq!(json["unit"], "%");
+        assert!(json.get("target_artifact").is_none());
+        let back: MiniAppWidgetRecord = serde_json::from_value(json).unwrap();
+        assert_eq!(back, slider);
+
+        // A slider without a unit omits the key on the wire (optional field).
+        let bare = MiniAppWidgetRecord::Slider {
+            id: "s2".into(),
+            layout: WidgetLayoutRecord {
+                x: 0.0,
+                y: 0.0,
+                w: 180.0,
+                h: 48.0,
+            },
+            label: "Volume".into(),
+            name: "volume".into(),
+            target_artifact: None,
+            min: 0.0,
+            max: 100.0,
+            step: 1.0,
+            unit: None,
+            default_value: None,
+        };
+        let json = serde_json::to_value(&bare).unwrap();
+        assert!(json.get("unit").is_none());
+        // A self-storing slider omits the projection target on the wire.
+        assert!(json.get("targetArtifact").is_none());
+
+        let select = MiniAppWidgetRecord::Select {
+            default_value: None,
+            id: "sel1".into(),
+            layout: WidgetLayoutRecord {
+                x: 0.0,
+                y: 0.0,
+                w: 180.0,
+                h: 48.0,
+            },
+            label: "Mode".into(),
+            name: "modeChoice".into(),
+            target_artifact: Some("mode".into()),
+            options: vec![
+                MiniAppOptionRecord {
+                    value: "on".into(),
+                    label: "Enabled".into(),
+                },
+                // Empty value falls back to the label at render time; the
+                // storage layer keeps the empty string verbatim.
+                MiniAppOptionRecord {
+                    value: "".into(),
+                    label: "Disabled".into(),
+                },
+            ],
+        };
+        let json = serde_json::to_value(&select).unwrap();
+        assert_eq!(json["kind"], "select");
+        assert_eq!(json["options"][0]["value"], "on");
+        assert_eq!(json["options"][0]["label"], "Enabled");
+        let back: MiniAppWidgetRecord = serde_json::from_value(json).unwrap();
+        assert_eq!(back, select);
+
+        let checklist = MiniAppWidgetRecord::Checklist {
+            default_value: None,
+            id: "chk1".into(),
+            layout: WidgetLayoutRecord {
+                x: 0.0,
+                y: 0.0,
+                w: 180.0,
+                h: 56.0,
+            },
+            label: "Categories".into(),
+            name: "categories".into(),
+            target_artifact: Some("categories".into()),
+            options: vec![MiniAppOptionRecord {
+                value: "cache".into(),
+                label: "Package cache".into(),
+            }],
+        };
+        let json = serde_json::to_value(&checklist).unwrap();
+        assert_eq!(json["kind"], "checklist");
+        let back: MiniAppWidgetRecord = serde_json::from_value(json).unwrap();
+        assert_eq!(back, checklist);
+    }
+
+    /// Forward compatibility: a panel saved by a NEWER build carries widget
+    /// kinds this build does not know. Those entries are skipped (with a
+    /// warning) while the known widgets around them keep working — one
+    /// forward-kind entry must never poison the whole record.
+    #[test]
+    fn decode_skips_unknown_widget_kinds() {
+        let json = r#"[
+            { "kind": "button", "id": "b1", "layout": { "x": 0, "y": 0, "w": 100, "h": 40 },
+              "label": "Run", "action": { "kind": "inline", "name": "run", "script": "echo hi" } },
+            { "kind": "quantum-flux", "id": "q1", "layout": { "x": 0, "y": 0, "w": 100, "h": 40 }, "label": "?" },
+            { "layout": { "x": 0, "y": 0, "w": 100, "h": 40 }, "label": "no kind at all" },
+            { "kind": "text", "id": "t1", "layout": { "x": 0, "y": 0, "w": 100, "h": 40 },
+              "label": "note", "content": "hello", "style": { "fontSize": 14, "bold": false, "italic": false, "align": "left" } }
+        ]"#;
+        let widgets = decode_widgets_json(json).unwrap();
+        assert_eq!(widgets.len(), 2);
+        assert!(matches!(&widgets[0], MiniAppWidgetRecord::Button { id, .. } if id == "b1"));
+        assert!(matches!(&widgets[1], MiniAppWidgetRecord::Text { id, .. } if id == "t1"));
+    }
+
+    /// The skip is for UNKNOWN kinds only: a KNOWN kind whose fields are
+    /// corrupt is real data loss-in-progress and must fail the record loudly
+    /// instead of silently shrinking the panel.
+    #[test]
+    fn decode_fails_on_corrupt_known_kind() {
+        // A `slider` missing its required `min` is corrupt known data, not
+        // forward data (`targetArtifact` and `name` are optional/defaulted
+        // since sliders gained self-storage).
+        let json = r#"[
+            { "kind": "slider", "id": "s1", "layout": { "x": 0, "y": 0, "w": 100, "h": 40 },
+              "label": "Brightness", "max": 100, "step": 1 }
+        ]"#;
+        let err = decode_widgets_json(json).unwrap_err();
+        assert!(err.contains("decode widgets_json"));
+    }
+
+    /// W2 numeric widgets: `gauge` / `sparkline` camelCase on the wire
+    /// (`intervalMs`, `historyDepth`) and a numeric mapping carries its
+    /// `numericThresholds` bands verbatim.
+    #[test]
+    fn numeric_widget_variants_camelcase_and_round_trip() {
+        let mapping = StatusMappingRecord {
+            field: None,
+            mode: "numeric".into(),
+            rules: None,
+            numeric_thresholds: Some(vec![
+                NumericThresholdRecord {
+                    from: 85.0,
+                    from_variable: None,
+                    color: Some("var(--color-danger)".into()),
+                },
+                NumericThresholdRecord {
+                    from: 60.0,
+                    from_variable: None,
+                    color: Some("var(--app-color-edit)".into()),
+                },
+            ]),
+        };
+        let gauge = MiniAppWidgetRecord::Gauge {
+            id: "g1".into(),
+            layout: WidgetLayoutRecord {
+                x: 0.0,
+                y: 0.0,
+                w: 220.0,
+                h: 64.0,
+            },
+            label: "CPU".into(),
+            source: StatusSourceRecord::Inline {
+                script: "echo 42".into(),
+                shell: None,
+                variables: None,
+            },
+            interval_ms: 5000,
+            mapping: mapping.clone(),
+            min: 0.0,
+            max: 100.0,
+            unit: Some("%".into()),
+        };
+        let json = serde_json::to_value(&gauge).unwrap();
+        assert_eq!(json["kind"], "gauge");
+        assert_eq!(json["intervalMs"], 5000);
+        assert_eq!(json["mapping"]["mode"], "numeric");
+        assert_eq!(json["mapping"]["numericThresholds"][0]["from"], 85.0);
+        assert_eq!(json["min"], 0.0);
+        let back: MiniAppWidgetRecord = serde_json::from_value(json).unwrap();
+        assert_eq!(back, gauge);
+
+        let sparkline = MiniAppWidgetRecord::Sparkline {
+            id: "sp1".into(),
+            layout: WidgetLayoutRecord {
+                x: 0.0,
+                y: 0.0,
+                w: 220.0,
+                h: 64.0,
+            },
+            label: "Load".into(),
+            source: StatusSourceRecord::Inline {
+                script: "echo 1".into(),
+                shell: None,
+                variables: None,
+            },
+            interval_ms: 5000,
+            mapping,
+            history_depth: 30,
+            visible_bars: None,
+            unit: None,
+        };
+        let json = serde_json::to_value(&sparkline).unwrap();
+        assert_eq!(json["kind"], "sparkline");
+        assert_eq!(json["historyDepth"], 30);
+        assert!(json.get("unit").is_none());
+        let back: MiniAppWidgetRecord = serde_json::from_value(json).unwrap();
+        assert_eq!(back, sparkline);
+    }
+
+    /// W4 table widget: `table` is camelCase on the wire (`intervalMs`,
+    /// `rowActions`, nested column/action fields), `delimiter` is omitted
+    /// when absent, and a full record round-trips verbatim.
+    #[test]
+    fn table_widget_camelcase_and_round_trip() {
+        let table = MiniAppWidgetRecord::Table {
+            id: "t1".into(),
+            layout: WidgetLayoutRecord {
+                x: 16.0,
+                y: 16.0,
+                w: 280.0,
+                h: 160.0,
+            },
+            label: "Processes".into(),
+            source: StatusSourceRecord::Inline {
+                script: "ps -eo pid,comm".into(),
+                shell: None,
+                variables: None,
+            },
+            interval_ms: 5000,
+            columns: vec![
+                MiniAppTableColumnRecord {
+                    name: "pid".into(),
+                    index: 0,
+                    title: None,
+                },
+                MiniAppTableColumnRecord {
+                    name: "name".into(),
+                    index: 1,
+                    title: Some("Process".into()),
+                },
+            ],
+            row_actions: vec![MiniAppTableRowActionRecord {
+                label: "Kill".into(),
+                icon: Some("💀".into()),
+                script: "kill ${row.pid}".into(),
+                run_as_admin: true,
+                shell: Some("bash".into()),
+            }],
+            delimiter: None,
+        };
+        let json = serde_json::to_value(&table).unwrap();
+        assert_eq!(json["kind"], "table");
+        assert_eq!(json["intervalMs"], 5000);
+        assert_eq!(json["columns"][0]["index"], 0);
+        assert_eq!(json["columns"][1]["title"], "Process");
+        assert_eq!(json["rowActions"][0]["script"], "kill ${row.pid}");
+        assert_eq!(json["rowActions"][0]["runAsAdmin"], true);
+        // No explicit delimiter → not serialized (whitespace-split contract).
+        assert!(json.get("delimiter").is_none());
+        let back: MiniAppWidgetRecord = serde_json::from_value(json).unwrap();
+        assert_eq!(back, table);
+
+        // An explicit delimiter round-trips too.
+        // Enum struct variants do not support `..base` update syntax —
+        // rebuild the variant from the cloned record's fields explicitly.
+        let delimited = match table.clone() {
+            MiniAppWidgetRecord::Table {
+                id,
+                layout,
+                label,
+                source,
+                interval_ms,
+                columns,
+                row_actions,
+                ..
+            } => MiniAppWidgetRecord::Table {
+                id,
+                layout,
+                label,
+                source,
+                interval_ms,
+                columns,
+                row_actions,
+                delimiter: Some("|".into()),
+            },
+            _ => unreachable!("table fixture must be a Table variant"),
+        };
+        let json = serde_json::to_value(&delimited).unwrap();
+        assert_eq!(json["delimiter"], "|");
+        let back: MiniAppWidgetRecord = serde_json::from_value(json).unwrap();
+        assert_eq!(back, delimited);
+    }
+
+    /// W5 output widgets: `log-viewer` / `link` are camelCase on the wire
+    /// (`intervalMs`, `maxLines`, `autoScroll`) and round-trip verbatim. The
+    /// `status` variant's optional `notify` config round-trips when set and
+    /// serialises NOTHING (and decodes to `None`) when absent, so records
+    /// saved before W5 stay byte-identical.
+    #[test]
+    fn output_widget_variants_camelcase_and_round_trip() {
+        let source = StatusSourceRecord::Inline {
+            script: "journalctl -n 5 --no-pager".into(),
+            shell: None,
+            variables: None,
+        };
+        let log_viewer = MiniAppWidgetRecord::LogViewer {
+            id: "lg1".into(),
+            layout: WidgetLayoutRecord {
+                x: 16.0,
+                y: 16.0,
+                w: 240.0,
+                h: 120.0,
+            },
+            label: "Journal".into(),
+            source: source.clone(),
+            interval_ms: 5000,
+            max_lines: 200,
+            auto_scroll: true,
+        };
+        let json = serde_json::to_value(&log_viewer).unwrap();
+        assert_eq!(json["kind"], "log-viewer");
+        assert_eq!(json["intervalMs"], 5000);
+        assert_eq!(json["maxLines"], 200);
+        assert_eq!(json["autoScroll"], true);
+        let back: MiniAppWidgetRecord = serde_json::from_value(json).unwrap();
+        assert_eq!(back, log_viewer);
+
+        let link = MiniAppWidgetRecord::Link {
+            id: "lk1".into(),
+            layout: WidgetLayoutRecord {
+                x: 16.0,
+                y: 16.0,
+                w: 160.0,
+                h: 40.0,
+            },
+            label: "Dashboard".into(),
+            url: "https://${host}/dashboard".into(),
+        };
+        let json = serde_json::to_value(&link).unwrap();
+        assert_eq!(json["kind"], "link");
+        assert_eq!(json["url"], "https://${host}/dashboard");
+        let back: MiniAppWidgetRecord = serde_json::from_value(json).unwrap();
+        assert_eq!(back, link);
+
+        let notify = MiniAppNotifyConfigRecord {
+            rules: vec![MiniAppNotifyRuleRecord {
+                match_value: "down".into(),
+                // Absent mode omits the key (exact-by-default contract).
+                match_mode: None,
+            }],
+            title: "${appName} is down".into(),
+            body: "Host ${host} reported: ${reason}".into(),
+        };
+        let status = MiniAppWidgetRecord::Status {
+            id: "st1".into(),
+            layout: WidgetLayoutRecord {
+                x: 16.0,
+                y: 16.0,
+                w: 220.0,
+                h: 60.0,
+            },
+            label: "Ping".into(),
+            source: source.clone(),
+            interval_ms: 5000,
+            mapping: StatusMappingRecord {
+                field: None,
+                mode: "raw".into(),
+                rules: None,
+                numeric_thresholds: None,
+            },
+            notify: Some(notify),
+        };
+        let json = serde_json::to_value(&status).unwrap();
+        assert_eq!(json["kind"], "status");
+        assert_eq!(json["notify"]["rules"][0]["match"], "down");
+        assert_eq!(json["notify"]["title"], "${appName} is down");
+        assert!(json["notify"]["rules"][0].get("matchMode").is_none());
+        let back: MiniAppWidgetRecord = serde_json::from_value(json).unwrap();
+        assert_eq!(back, status);
+
+        // A status widget saved BEFORE W5 carries no `notify` key: it
+        // serialises nothing and decodes to `None` (notifications off).
+        let bare = MiniAppWidgetRecord::Status {
+            id: "st2".into(),
+            layout: WidgetLayoutRecord {
+                x: 16.0,
+                y: 16.0,
+                w: 220.0,
+                h: 60.0,
+            },
+            label: "Ping".into(),
+            source,
+            interval_ms: 5000,
+            mapping: StatusMappingRecord {
+                field: None,
+                mode: "raw".into(),
+                rules: None,
+                numeric_thresholds: None,
+            },
+            notify: None,
+        };
+        let json = serde_json::to_value(&bare).unwrap();
+        assert!(json.get("notify").is_none());
+        let back: MiniAppWidgetRecord = serde_json::from_value(json).unwrap();
+        assert_eq!(back, bare);
+    }
+
+    /// W5 kinds are KNOWN to the skip-decoder: a stored panel carrying them
+    /// decodes them as real widgets rather than skipping them as forward
+    /// data (the `decode_skips_unknown_widget_kinds` contract).
+    #[test]
+    fn decode_accepts_w5_widget_kinds() {
+        let json = r#"[
+            { "kind": "log-viewer", "id": "lg1", "layout": { "x": 0, "y": 0, "w": 240, "h": 120 },
+              "label": "Journal", "source": { "kind": "inline", "script": "journalctl -n 5" },
+              "intervalMs": 5000, "maxLines": 200, "autoScroll": true },
+            { "kind": "link", "id": "lk1", "layout": { "x": 0, "y": 0, "w": 160, "h": 40 },
+              "label": "Docs", "url": "https://example.com" }
+        ]"#;
+        let widgets = decode_widgets_json(json).unwrap();
+        assert_eq!(widgets.len(), 2);
+        assert!(
+            matches!(&widgets[0], MiniAppWidgetRecord::LogViewer { id, max_lines, .. }
+                if id == "lg1" && *max_lines == 200)
+        );
+        assert!(matches!(&widgets[1], MiniAppWidgetRecord::Link { id, .. } if id == "lk1"));
+    }
+
+    /// W3 http source: the newtype variant flattens `HttpProbeSpec` next to
+    /// the `kind` tag, camelCases every field and round-trips unchanged.
+    #[test]
+    fn http_source_spec_camelcase_and_round_trip() {
+        let source = StatusSourceRecord::Http(HttpProbeSpec {
+            url: "https://api.example.com/status?token=${apiToken}".into(),
+            method: HttpProbeMethod::Post,
+            headers: Some(BTreeMap::from([(
+                "Authorization".into(),
+                "Bearer ${apiToken}".into(),
+            )])),
+            body: Some("{\"city\": \"${city}\"}".into()),
+            interval_ms: Some(5000),
+        });
+        let json = serde_json::to_value(&source).unwrap();
+        assert_eq!(json["kind"], "http");
+        assert_eq!(json["method"], "POST");
+        assert_eq!(json["intervalMs"], 5000);
+        assert_eq!(json["headers"]["Authorization"], "Bearer ${apiToken}");
+        // snake_case must NOT leak through.
+        assert!(json.get("interval_ms").is_none());
+        let back: StatusSourceRecord = serde_json::from_value(json).unwrap();
+        assert_eq!(back, source);
+    }
+
+    /// The `http` ACTION variant shares the same spec shape; a GET probe
+    /// without headers/body serialises compactly and round-trips.
+    #[test]
+    fn http_action_spec_round_trips() {
+        let action = MiniAppActionRecord::Http(HttpProbeSpec {
+            url: "https://hooks.example.com/trigger".into(),
+            method: HttpProbeMethod::Get,
+            headers: None,
+            body: None,
+            interval_ms: None,
+        });
+        let json = serde_json::to_value(&action).unwrap();
+        assert_eq!(json["kind"], "http");
+        assert_eq!(json["method"], "GET");
+        assert!(json.get("headers").is_none());
+        assert!(json.get("body").is_none());
+        let back: MiniAppActionRecord = serde_json::from_value(json).unwrap();
+        assert_eq!(back, action);
+    }
+
+    /// An unknown method fails the tagged-enum decode (typed enum, no silent
+    /// fallback) — a corrupt method is data corruption, not forward data.
+    #[test]
+    fn http_probe_method_rejects_unknown_value() {
+        let json = serde_json::json!({
+            "kind": "http",
+            "url": "https://api.example.com",
+            "method": "PUT"
+        });
+        assert!(serde_json::from_value::<StatusSourceRecord>(json).is_err());
+    }
+
+    /// A KNOWN widget kind carrying an UNKNOWN nested source kind is forward
+    /// data from a newer build: the widget is skipped with a warning while
+    /// the rest of the panel stays alive — an unknown `source.kind` must not
+    /// fail the whole record the way field corruption does.
+    #[test]
+    fn decode_skips_widget_with_unknown_nested_source_kind() {
+        let json = r#"[
+            { "kind": "button", "id": "b1", "layout": { "x": 0, "y": 0, "w": 100, "h": 40 },
+              "label": "Run", "action": { "kind": "inline", "name": "run", "script": "echo hi" } },
+            { "kind": "status", "id": "s1", "layout": { "x": 0, "y": 0, "w": 100, "h": 40 },
+              "label": "Health", "source": { "kind": "quantum-source", "beam": "yes" },
+              "intervalMs": 5000, "mapping": { "mode": "raw" } }
+        ]"#;
+        let widgets = decode_widgets_json(json).unwrap();
+        assert_eq!(widgets.len(), 1);
+        assert!(matches!(&widgets[0], MiniAppWidgetRecord::Button { id, .. } if id == "b1"));
+    }
+
+    /// Same forward-compat for nested ACTION kinds (button `action`, toggle
+    /// `onAction` / `offAction`) and a toggle's nested `status.source`.
+    #[test]
+    fn decode_skips_widget_with_unknown_nested_action_or_toggle_source_kind() {
+        let json = r#"[
+            { "kind": "button", "id": "b1", "layout": { "x": 0, "y": 0, "w": 100, "h": 40 },
+              "label": "Run", "action": { "kind": "quantum-action", "beam": "yes" } },
+            { "kind": "toggle", "id": "t1", "layout": { "x": 0, "y": 0, "w": 100, "h": 40 },
+              "label": "Auto", "onAction": { "kind": "inline", "name": "on", "script": "echo on" },
+              "offAction": { "kind": "inline", "name": "off", "script": "echo off" },
+              "status": { "source": { "kind": "quantum-source" }, "mapping": { "mode": "raw" } } }
+        ]"#;
+        let widgets = decode_widgets_json(json).unwrap();
+        assert_eq!(widgets.len(), 0);
+    }
+
+    /// This build's OWN `http` kind must decode (the nested skip only fires
+    /// for kinds this build does not know).
+    #[test]
+    fn decode_accepts_nested_http_kinds() {
+        let json = r#"[
+            { "kind": "status", "id": "s1", "layout": { "x": 0, "y": 0, "w": 100, "h": 40 },
+              "label": "Health", "source": { "kind": "http", "url": "https://api.example.com",
+              "method": "GET" }, "intervalMs": 5000, "mapping": { "mode": "raw" } }
+        ]"#;
+        let widgets = decode_widgets_json(json).unwrap();
+        assert_eq!(widgets.len(), 1);
+        assert!(
+            matches!(&widgets[0], MiniAppWidgetRecord::Status { source: StatusSourceRecord::Http(spec), .. }
+                if spec.method == HttpProbeMethod::Get)
+        );
     }
 }

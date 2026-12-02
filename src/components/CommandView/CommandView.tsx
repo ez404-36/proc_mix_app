@@ -29,7 +29,8 @@ interface CommandViewProps {
 }
 
 /**
- * Read-only preview of a command, opened by double-clicking a command tile.
+ * Read-only preview of a command, opened by a tile's "View" button or the
+ * context menu (double-clicking a tile now runs it).
  * Mirrors the workflow {@link WorkflowView} modal's mechanics
  * (`ConfirmDialog` / `WorkflowMetaModal` family): `createPortal` to
  * `document.body`, a `.command-form__backdrop` that closes on outside click,
@@ -37,8 +38,7 @@ interface CommandViewProps {
  *
  * It surfaces the four fields a quick inspection needs — name, timeout,
  * script, and variables — fully read-only. Editing starts only from the
- * "Edit" button here: a casual double-click inspects first, an explicit Edit
- * dives into the editor.
+ * "Edit" button here.
  *
  * Sensitive variables are flagged with a badge; their default values are NOT
  * rendered so a secret default can't leak into the preview.
@@ -100,12 +100,12 @@ export function CommandView({
           </div>
           <button
             type="button"
-            className="btn btn--icon btn--danger view-header-delete"
-            aria-label={t("common.delete")}
-            title={t("common.delete")}
-            onClick={() => onDelete(command)}
+            className="btn btn--icon view-header-close"
+            aria-label={t("common.close")}
+            title={t("common.close")}
+            onClick={onClose}
           >
-            <TrashIcon />
+            <CancelIcon />
           </button>
         </div>
 
@@ -166,13 +166,11 @@ export function CommandView({
         <div className="command-form__actions">
           <button
             type="button"
-            className="btn command-form__action command-form__action--cancel"
-            onClick={onClose}
+            className="btn command-form__action command-form__action--delete"
+            onClick={() => onDelete(command)}
           >
-            <span className="command-form__action-icon--cancel">
-              <CancelIcon />
-            </span>
-            {t("common.close")}
+            <TrashIcon />
+            {t("common.delete")}
           </button>
           {onPromote !== undefined && command.scope === "local" ? (
             <button

@@ -129,19 +129,6 @@ export function buildShellOptions(
 /** Regex enforced on every variable row's `name` field. */
 export const VARIABLE_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-/**
- * Sentinel option values for the Category dropdown. Categories are
- * modeled inline as free-text on `Command.categoryId`, so there is no
- * "id" namespace to collide with — but we still reserve two sentinels:
- *   - `""`        → "No category" (maps to `categoryId: undefined` on save).
- *   - `__new__`   → opens the inline "add a new category" input.
- * A real category name can never equal `__new__` in practice; the
- * confirm handler trims and stores the literal name the user typed, and
- * the dropdown's own options are the existing names plus these two.
- */
-export const CATEGORY_NONE_SENTINEL = "";
-export const CATEGORY_NEW_SENTINEL = "__new__";
-
 export type VariableRowErrorKind = "invalidName" | "duplicateName";
 
 /**
@@ -235,6 +222,11 @@ export function buildInitialState(
   availableShells: ReadonlyArray<Shell>,
   /** Optional pre-filled script for the create path (from ScriptFirstCreator). */
   initialScript?: string,
+  /**
+   * Optional pre-filled category NAME for the create path (from the
+   * by-category Library view's "+ Создать" flow).
+   */
+  initialCategory?: string,
 ): FormState {
   if (mode === "edit" && command) {
     // For seeds, use the localized labels so the user sees and edits the
@@ -278,7 +270,9 @@ export function buildInitialState(
     script: initialScript ?? "",
     shell: pickCreateModeShell(platform, availableShells),
     tags: [],
-    category: "",
+    // When coming from the by-category create flow, the category is
+    // pre-filled (a stored free-form NAME, same as every entity).
+    category: initialCategory ?? "",
     // New commands default to non-elevated. Users can opt-in
     // explicitly with the checkbox.
     runAsAdmin: false,

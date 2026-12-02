@@ -113,7 +113,7 @@ function CommandRow({ cmd }: { cmd: Command }): ReactElement {
   const [confirmOpen, setConfirmOpen] = useState<boolean>(false);
   // Blockers preventing deletion (non-empty = show blocked dialog).
   const [deleteBlockers, setDeleteBlockers] = useState<DeleteBlocker[]>([]);
-  // Whether the read-only view modal is open (opened by double-click).
+  // Whether the read-only view modal is open (View button / context menu).
   const [viewOpen, setViewOpen] = useState<boolean>(false);
 
   // Open the full-screen command editor for this command. Reset the dirty
@@ -141,13 +141,13 @@ function CommandRow({ cmd }: { cmd: Command }): ReactElement {
     });
   };
 
-  // Double-click opens the read-only view modal first — matches Library's
-  // cards (a casual double-click inspects; editing is explicit via the
-  // modal's Edit button or the context menu). The Run button stops
-  // propagation so a quick double-click on it does not also open the view.
+  // Double-click runs the command — the tile's primary quick action, matching
+  // the Library's cards. The read-only view stays explicit (Run/View buttons
+  // or the context menu). The Run button stops propagation so a quick
+  // double-click on it does not fire the card-level handler twice.
   const handleDoubleClick = (e: ReactMouseEvent<HTMLDivElement>): void => {
     e.preventDefault();
-    setViewOpen(true);
+    runCommand(cmd);
   };
 
   const requestDelete = (): void => {
@@ -292,7 +292,7 @@ function WorkflowRow({ wf }: { wf: Workflow }): ReactElement {
   const [confirmOpen, setConfirmOpen] = useState<boolean>(false);
   // Blockers preventing deletion (non-empty = show blocked dialog).
   const [deleteBlockers, setDeleteBlockers] = useState<DeleteBlocker[]>([]);
-  // Whether the read-only view modal is open (opened by double-click).
+  // Whether the read-only view modal is open (View button / context menu).
   const [viewOpen, setViewOpen] = useState<boolean>(false);
 
   // Open the workflow editor for this workflow.
@@ -317,13 +317,13 @@ function WorkflowRow({ wf }: { wf: Workflow }): ReactElement {
     });
   };
 
-  // Double-click opens the read-only view modal first — matches Library's
-  // workflow cards (a casual double-click inspects; editing is explicit via
-  // the modal's Edit button or the context menu). The Run button stops
-  // propagation so a quick double-click on it does not also open the view.
+  // Double-click runs the workflow — the tile's primary quick action,
+  // matching the Library's workflow cards. The read-only view stays explicit
+  // (Run/View buttons or the context menu). The Run button stops propagation
+  // so a quick double-click on it does not fire the card-level handler twice.
   const handleDoubleClick = (e: ReactMouseEvent<HTMLDivElement>): void => {
     e.preventDefault();
-    setViewOpen(true);
+    void triggerWorkflowRun(wf);
   };
 
   const requestDelete = (): void => {
@@ -445,10 +445,9 @@ function buildMiniAppRowMenuItems(
 /**
  * Favorite mini-app row. Mini-apps run in their own OS window (not an
  * in-app view) — see `services/miniappWindow.ts` — so, unlike
- * `CommandRow`/`WorkflowRow`, there is no read-only view modal here;
- * double-click opens the editor directly, mirroring the Library's
- * `MiniAppCard` double-click-less contract (that card has no
- * `onDoubleClick` either — its title area alone opens the editor).
+ * `CommandRow`/`WorkflowRow`, there is no read-only view modal here.
+ * Double-click runs the mini-app (opens its standalone window), matching
+ * the Library's `MiniAppCard`.
  */
 function MiniAppRow({ miniapp }: { miniapp: MiniApp }): ReactElement {
   const { t } = useTranslation();
@@ -457,7 +456,7 @@ function MiniAppRow({ miniapp }: { miniapp: MiniApp }): ReactElement {
   // History-aware delete — see Library.tsx for the rationale.
   const deleteMiniApp = deleteMiniAppWithHistory;
   const setView = useUIStore((s) => s.setView);
-  const setMiniappEditorId = useUIStore((s) => s.setMiniappEditorId);
+  const setMiniappEditorTarget = useUIStore((s) => s.setMiniappEditorTarget);
   const isRunning = useMiniAppWindowStore((s) => s.runningIds.has(miniapp.id));
   const displayName = getMiniAppName(miniapp, t);
   const displayDesc = getMiniAppDescription(miniapp, t);
@@ -465,7 +464,7 @@ function MiniAppRow({ miniapp }: { miniapp: MiniApp }): ReactElement {
   const [confirmOpen, setConfirmOpen] = useState<boolean>(false);
 
   const handleEdit = (): void => {
-    setMiniappEditorId(miniapp.id);
+    setMiniappEditorTarget({ mode: "edit", miniappId: miniapp.id });
     setView("miniapp-editor");
   };
 
@@ -511,7 +510,7 @@ function MiniAppRow({ miniapp }: { miniapp: MiniApp }): ReactElement {
     <div
       className="list-tile list-tile--miniapp"
       onContextMenu={handleContextMenu}
-      onDoubleClick={handleEdit}
+      onDoubleClick={handleRun}
     >
       <div className="list-tile__head">
         <div>

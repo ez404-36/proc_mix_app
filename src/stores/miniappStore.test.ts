@@ -19,8 +19,12 @@ vi.mock("../utils/miniappRepository", () => ({
 
 // Mock Arco's Message so failure paths don't try to render a toast in jsdom.
 const messageErrorMock = vi.fn();
+const messageWarningMock = vi.fn();
 vi.mock("@arco-design/web-react", () => ({
-  Message: { error: (...args: unknown[]) => messageErrorMock(...args) },
+  Message: {
+    error: (...args: unknown[]) => messageErrorMock(...args),
+    warning: (...args: unknown[]) => messageWarningMock(...args),
+  },
 }));
 
 import type { MiniApp } from "../types";
@@ -50,6 +54,7 @@ beforeEach(() => {
   deleteMock.mockReset();
   deleteMock.mockResolvedValue(undefined);
   messageErrorMock.mockReset();
+  messageWarningMock.mockReset();
 });
 
 afterEach(() => {
@@ -215,17 +220,55 @@ describe("miniappStore.hydrateFromDb", () => {
       updatedAt: "2026-07-30T00:00:00Z",
       runCount: 0,
     };
-    listMock.mockResolvedValueOnce([fixture]);
+    listMock.mockResolvedValueOnce({ miniapps: [fixture], skipped: [] });
     await useMiniAppStore.getState().hydrateFromDb();
     expect(useMiniAppStore.getState().miniapps).toEqual([fixture]);
     expect(useMiniAppStore.getState().favorites).toEqual(["from-db"]);
     expect(useMiniAppStore.getState().hydrated).toBe(true);
+    expect(messageWarningMock).not.toHaveBeenCalled();
   });
 
-  it("flips hydrated=true even when the IPC call rejects", async () => {
+  it("warns about rows this build cannot decode without hiding the rest", async () => {
+    const loaded: MiniApp = {
+      id: "from-db",
+      name: "Loaded",
+      panelSize: { w: 400, h: 320 },
+      widgets: [],
+      tags: [],
+      favorite: false,
+      createdAt: "2026-07-30T00:00:00Z",
+      updatedAt: "2026-07-30T00:00:00Z",
+      runCount: 0,
+    };
+    listMock.mockResolvedValueOnce({
+      miniapps: [loaded],
+      skipped: [
+        {
+          id: "future",
+          name: "From the future",
+          error: "decode widgets_json: unknown variant",
+        },
+      ],
+    });
+    await useMiniAppStore.getState().hydrateFromDb();
+    // The decodable rows still load — a skipped row never blanks the list.
+    expect(useMiniAppStore.getState().miniapps).toEqual([loaded]);
+    expect(useMiniAppStore.getState().hydrated).toBe(true);
+    // …and the user is told WHY the list is shorter than expected.
+    expect(messageWarningMock).toHaveBeenCalledTimes(1);
+    expect(String(messageWarningMock.mock.calls[0][0])).toContain(
+      "From the future",
+    );
+    expect(messageErrorMock).not.toHaveBeenCalled();
+  });
+
+  it("flips hydrated=true and toasts when the IPC call rejects", async () => {
     listMock.mockRejectedValueOnce(new Error("ipc-down"));
     await useMiniAppStore.getState().hydrateFromDb();
     expect(useMiniAppStore.getState().hydrated).toBe(true);
     expect(useMiniAppStore.getState().miniapps).toEqual([]);
+    // A silent empty tab looks exactly like "the user lost their data" —
+    // the failure must surface through the toast layer.
+    expect(messageErrorMock).toHaveBeenCalledTimes(1);
   });
 });

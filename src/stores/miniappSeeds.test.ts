@@ -1,9 +1,36 @@
 import { describe, expect, it } from "vitest";
 
+import {
+  GRID_SIZE,
+  MIN_WIDGET_H_BY_KIND,
+  WIDGET_KINDS,
+} from "../components/MiniApps/MiniAppEditor/constants";
 import type { Platform } from "../types/platform";
+import type { MiniApp, MiniAppWidget } from "../types";
+import {
+  MINIAPP_POLLABLE_KINDS,
+  validateMiniApp,
+} from "../utils/validateMiniApp";
 import { buildMiniAppSeedsForPlatform } from "./miniappSeeds";
 
 const PLATFORMS: Platform[] = ["linux", "macos", "windows"];
+
+/**
+ * Materialize a seed into a fully-typed `MiniApp` draft (the store fills in
+ * `id` / timestamps / `runCount` when persisting; validation needs the
+ * complete shape). `panelSize` is optional on the seed input, so mirror the
+ * store's default here.
+ */
+function asDraft(seed: ReturnType<typeof buildMiniAppSeedsForPlatform>[number]): MiniApp {
+  return {
+    ...seed,
+    panelSize: seed.panelSize ?? { w: 400, h: 320 },
+    id: "seed-draft",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    runCount: 0,
+  };
+}
 
 describe("buildMiniAppSeedsForPlatform", () => {
   it("ships at least one seed on EVERY platform", () => {
@@ -39,6 +66,13 @@ describe("buildMiniAppSeedsForPlatform", () => {
             expect(widget.source.script.length).toBeGreaterThan(0);
           }
         }
+        // The W2 numeric widgets poll through the same StatusSource shape.
+        if (widget.kind === "gauge" || widget.kind === "sparkline") {
+          expect(widget.source.kind).toBe("inline");
+          if (widget.source.kind === "inline") {
+            expect(widget.source.script.length).toBeGreaterThan(0);
+          }
+        }
         if (widget.kind === "button") {
           expect(widget.action.kind).toBe("inline");
           if (widget.action.kind === "inline") {
@@ -61,6 +95,39 @@ describe("buildMiniAppSeedsForPlatform", () => {
     expect(
       buildMiniAppSeedsForPlatform("windows").some((s) => isOpenvpn(s.nameKey)),
     ).toBe(false);
+  });
+
+  it("covers ≥90% of widget kinds in the System Info reference panel", () => {
+    // The "link" kind was deliberately REMOVED from the panel at the
+    // user's request (the GitHub URL duplicated an external entry point);
+    // every other kind stays exercised. 12/13 = 92.3% ≥ the 90% bar the
+    // panel's coverage contract guarantees.
+    const EXCLUDED: ReadonlySet<string> = new Set(["link"]);
+    const required = WIDGET_KINDS.filter((k) => !EXCLUDED.has(k));
+    for (const platform of PLATFORMS) {
+      const systemInfo = buildMiniAppSeedsForPlatform(platform).find(
+        (s) => s.nameKey === "miniapps.seeds.systemInfo.name",
+      );
+      const kinds = new Set(systemInfo?.widgets.map((w) => w.kind) ?? []);
+      for (const kind of required) {
+        expect(kinds, `kind "${kind}" missing on ${platform}`).toContain(kind);
+      }
+      expect(kinds.has("link")).toBe(false);
+      // The coverage contract: at least 90% of ALL widget kinds.
+      expect(kinds.size / WIDGET_KINDS.length).toBeGreaterThanOrEqual(0.9);
+    }
+  });
+
+  it("produces seeds that pass structural validation", () => {
+    for (const platform of PLATFORMS) {
+      for (const seed of buildMiniAppSeedsForPlatform(platform)) {
+        const issues = validateMiniApp(asDraft(seed));
+        const summary = issues
+          .map((issue) => `${issue.field}: ${issue.messageKey}`)
+          .join("; ");
+        expect(summary, `${seed.name} on ${platform}`).toBe("");
+      }
+    }
   });
 
   it("never gives an artifact a self-referencing value (the R2 regression)", () => {
@@ -106,5 +173,161 @@ describe("buildMiniAppSeedsForPlatform", () => {
     const idsB = b.flatMap((s) => s.widgets.map((w) => w.id));
     expect(idsA).toHaveLength(new Set(idsA).size);
     expect(idsA.some((id) => idsB.includes(id))).toBe(false);
+  });
+});
+
+describe("System Info layout audit", () => {
+  for (const platform of PLATFORMS) {
+    it(`platform ${platform}: bounds, overlaps, grid positions, wiring`, () => {
+      const seed = buildMiniAppSeedsForPlatform(platform).find(
+        (s) => s.nameKey === "miniapps.seeds.systemInfo.name",
+      )!;
+      const panel = seed.panelSize!;
+      const ws = seed.widgets;
+      for (const w of ws) {
+        expect(w.layout.h, `${w.label} min height`).toBeGreaterThanOrEqual(
+          MIN_WIDGET_H_BY_KIND[w.kind],
+        );
+        // GRID_SIZE governs POSITIONS (the editor snaps x/y on drag); its
+        // own makeWidget defaults ship 140/180/220 widths, so sizes are not
+        // grid-constrained.
+        expect(w.layout.x % GRID_SIZE, `${w.label} grid x`).toBe(0);
+        expect(w.layout.y % GRID_SIZE, `${w.label} grid y`).toBe(0);
+        expect(w.layout.x, `${w.label} left edge`).toBeGreaterThanOrEqual(0);
+        expect(w.layout.y, `${w.label} top edge`).toBeGreaterThanOrEqual(0);
+        expect(w.layout.x + w.layout.w, `${w.label} right edge`).toBeLessThanOrEqual(
+          panel.w,
+        );
+        expect(w.layout.y + w.layout.h, `${w.label} bottom edge`).toBeLessThanOrEqual(
+          panel.h,
+        );
+      }
+      for (let i = 0; i < ws.length; i++) {
+        for (let j = i + 1; j < ws.length; j++) {
+          const a = ws[i]!.layout;
+          const b = ws[j]!.layout;
+          const overlap =
+            a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+          expect(overlap, `${ws[i].label} vs ${ws[j].label}`).toBe(false);
+        }
+      }
+      // Toggle pause targets: exist, pollable, not the toggle itself.
+      for (const w of ws) {
+        if (w.kind !== "toggle") continue;
+        for (const target of w.pausesPollingOf ?? []) {
+          const t = ws.find((x) => x.id === target);
+          expect(t, "pause target exists").toBeDefined();
+          expect(
+            (MINIAPP_POLLABLE_KINDS as readonly string[]).includes(t!.kind),
+          ).toBe(true);
+        }
+      }
+      // Numeric threshold variables resolve to a panel value widget.
+      for (const w of ws) {
+        if (w.kind !== "gauge" && w.kind !== "sparkline") continue;
+        for (const t of w.mapping.numericThresholds ?? []) {
+          const v = (t.fromVariable ?? "").trim();
+          if (v === "") continue;
+          expect(
+            ws.some(
+              (x) =>
+                (x.kind === "artifact" ||
+                  x.kind === "slider" ||
+                  x.kind === "select" ||
+                  x.kind === "checklist") &&
+                (x as { name: string }).name === v,
+            ),
+            `fromVariable ${v} resolves`,
+          ).toBe(true);
+        }
+      }
+      // The report button consumes all three report variables.
+      const button = ws.find(
+        (w): w is Extract<MiniAppWidget, { kind: "button" }> => w.kind === "button",
+      )!;
+      expect(button.action.kind).toBe("inline");
+      const script = button.action.kind === "inline" ? button.action.script : "";
+      for (const v of ["reportSections", "reportDetail", "reportPath"]) {
+        expect(script).toContain(`\${${v}}`);
+      }
+    });
+  }
+});
+
+describe("buildMiniAppSeedsForPlatform — ru localization", () => {
+  const ru = (platform: Platform = "linux") =>
+    buildMiniAppSeedsForPlatform(platform, "ru").find(
+      (s) => s.nameKey === "miniapps.seeds.systemInfo.name",
+    )!;
+
+  it("renders user-facing labels in Russian", () => {
+    const ws = ru().widgets;
+    const labels = ws.map((w) =>
+      w.kind === "text" ? w.content : (w as { label: string }).label,
+    );
+    expect(labels).toContain("Время работы");
+    expect(labels).toContain("Загрузка CPU");
+    expect(labels).toContain("Занято памяти");
+    expect(labels).toContain("Тренд загрузки CPU");
+    expect(labels).toContain("Порог оповещения");
+    expect(labels).toContain("Диски");
+    expect(labels).toContain("Топ-процесс по CPU");
+    expect(labels).toContain("Запись лога");
+    expect(labels).toContain("Детальность отчёта");
+    expect(labels).toContain("Разделы отчёта");
+    expect(labels).toContain("Файл отчёта");
+    expect(labels).toContain("Отчёт о системе");
+    // Dynamic hint text keeps the ${threshold} reference.
+    const text = ws.find((w): w is Extract<MiniAppWidget, { kind: "text" }> => w.kind === "text")!;
+    expect(text.content).toBe("Уведомление при загрузке ≥ ${threshold}%");
+    // Table column titles are Russian; column NAMES stay semantic keys.
+    const table = ws.find((w): w is Extract<MiniAppWidget, { kind: "table" }> => w.kind === "table")!;
+    expect(table.columns.map((c) => c.title)).toEqual([
+      "Точка",
+      "Размер",
+      "Занято",
+      "Использование",
+    ]);
+    expect(table.columns.map((c) => c.name)).toEqual([
+      "mount",
+      "size",
+      "used",
+      "pct",
+    ]);
+  });
+
+  it("keeps SEMANTIC tokens language-neutral (values, matches, onValue, names)", () => {
+    const ws = ru().widgets;
+    const select = ws.find((w): w is Extract<MiniAppWidget, { kind: "select" }> => w.kind === "select")!;
+    expect(select.name).toBe("reportDetail");
+    expect(select.options.map((o) => o.value)).toEqual(["short", "full"]);
+    const checklist = ws.find((w): w is Extract<MiniAppWidget, { kind: "checklist" }> => w.kind === "checklist")!;
+    expect(checklist.name).toBe("reportSections");
+    expect(checklist.defaultValue).toBe("cpu, mem, disk");
+    expect(checklist.options.map((o) => o.value)).toEqual(["cpu", "mem", "disk"]);
+    const status = ws.find((w): w is Extract<MiniAppWidget, { kind: "status" }> => w.kind === "status" && w.notify !== undefined)!;
+    // Mapped rules still MATCH the scripts' raw English echoes...
+    expect(status.mapping.rules?.map((r) => r.match)).toEqual(["Normal", "High"]);
+    // ...only the DISPLAY labels are Russian.
+    expect(status.mapping.rules?.map((r) => r.label)).toEqual(["Норма", "Высокая"]);
+    expect(status.notify?.rules).toEqual([{ match: "High" }]);
+    const toggle = ws.find((w): w is Extract<MiniAppWidget, { kind: "toggle" }> => w.kind === "toggle")!;
+    expect(toggle.status?.onValue).toBe("Recording");
+    // Both logs (process + connectivity) are pause targets now.
+    expect(toggle.pausesPollingOf).toHaveLength(2);
+    const slider = ws.find((w): w is Extract<MiniAppWidget, { kind: "slider" }> => w.kind === "slider")!;
+    expect(slider.name).toBe("threshold");
+    const artifact = ws.find((w): w is Extract<MiniAppWidget, { kind: "artifact" }> => w.kind === "artifact")!;
+    expect(artifact.name).toBe("reportPath");
+  });
+
+  it("defaults to English when no language is passed", () => {
+    const ws = buildMiniAppSeedsForPlatform("linux").find(
+      (s) => s.nameKey === "miniapps.seeds.systemInfo.name",
+    )!.widgets;
+    expect(ws.some((w) => (w as { label: string }).label === "Uptime")).toBe(true);
+    expect(
+      ws.some((w) => (w as { label: string }).label === "Время работы"),
+    ).toBe(false);
   });
 });

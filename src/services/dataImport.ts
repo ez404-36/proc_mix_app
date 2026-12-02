@@ -30,6 +30,7 @@ import type {
   Command,
   MiniApp,
   MiniAppAction,
+  MiniAppTableRowAction,
   MiniAppWidget,
   PanelSize,
   StatusSource,
@@ -237,6 +238,11 @@ function remapAction(
     if (mapped === undefined) return { action, demoted: 0 };
     return { action: { ...action, commandId: mapped }, demoted: 0 };
   }
+  // An `http` action carries neither a command id nor an elevation flag —
+  // nothing to remap or demote; it passes through verbatim.
+  if (action.kind === "http") {
+    return { action, demoted: 0 };
+  }
   const wasAdmin = action.runAsAdmin === true;
   return { action: { ...action, runAsAdmin: false }, demoted: wasAdmin ? 1 : 0 };
 }
@@ -297,6 +303,44 @@ function remapWidget(
         widget: { ...widget, source: remapStatusSource(widget.source, idMap) },
         demoted: 0,
       };
+    }
+    case "gauge":
+    case "sparkline": {
+      // W2 numeric widgets poll through the same StatusSource shape as a
+      // status widget — a commandRef must be remapped to the imported
+      // command's fresh id, or the panel opens with a broken reference. The
+      // type says `source` is always present; an IMPORT file is untrusted
+      // runtime data, so a widget missing it passes through verbatim instead
+      // of aborting the whole panel (the C3 policy).
+      const source = (widget as { source?: StatusSource }).source;
+      if (source === undefined) return { widget, demoted: 0 };
+      return {
+        widget: { ...widget, source: remapStatusSource(source, idMap) },
+        demoted: 0,
+      };
+    }
+    case "table": {
+      // Same treatment as a `status` widget for the probe source, plus the
+      // import-safety policy for the row actions: `runAsAdmin` is an armed
+      // inline action, so it is disarmed (and counted) on import exactly
+      // like a button's inline action.
+      // Import files are untrusted runtime data — a widget missing its
+      // source / rowActions passes through verbatim (C3 policy), it does not
+      // abort the panel.
+      const source = (widget as { source?: StatusSource }).source;
+      const rawRowActions = (widget as { rowActions?: MiniAppTableRowAction[] })
+        .rowActions;
+      if (source === undefined || rawRowActions === undefined) {
+        return { widget, demoted: 0 };
+      }
+      const remapped = remapStatusSource(source, idMap);
+      let demoted = 0;
+      const rowActions = rawRowActions.map((action) => {
+        const wasAdmin = action.runAsAdmin === true;
+        if (wasAdmin) demoted += 1;
+        return wasAdmin ? { ...action, runAsAdmin: false } : action;
+      });
+      return { widget: { ...widget, source: remapped, rowActions }, demoted };
     }
     case "artifact": {
       // An artifact is a static label/value — no action, no status source.

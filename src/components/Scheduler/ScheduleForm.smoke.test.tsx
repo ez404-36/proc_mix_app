@@ -300,4 +300,67 @@ describe("ScheduleForm recurrence editor", () => {
     const [, saved] = updateSchedule.mock.calls[0] as [string, { variableValues: Record<string, string> }];
     expect(saved.variableValues.token).toBe("new-secret");
   });
+
+  it("assigns a category via the dropdown and sends it on save", async () => {
+    useCommandStore.setState({
+      commands: [makeCommand({ categoryId: "Deployment" })],
+      favorites: [],
+      seedsInitialized: true,
+      hydrated: true,
+    });
+    render(<ScheduleForm schedule={null} onClose={vi.fn()} />);
+
+    fireEvent.change(screen.getByPlaceholderText("e.g. Nightly backup"), {
+      target: { value: "Nightly DB" },
+    });
+    act(() => {
+      fireEvent.click(screen.getAllByRole("button", { name: "Run target" })[1]);
+    });
+    act(() => {
+      fireEvent.click(screen.getByRole("option", { name: "Build" }));
+    });
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Category" }));
+    });
+    act(() => {
+      fireEvent.click(screen.getByRole("option", { name: "Deployment" }));
+    });
+
+    const save = screen.getByRole("button", { name: "Save" });
+    expect((save as HTMLButtonElement).disabled).toBe(false);
+    await act(async () => {
+      fireEvent.click(save);
+    });
+
+    expect(createSchedule).toHaveBeenCalledTimes(1);
+    const [input] = createSchedule.mock.calls[0] as [{ categoryId?: string }];
+    expect(input.categoryId).toBe("Deployment");
+  });
+
+  it("omits categoryId when no category is chosen", async () => {
+    useCommandStore.setState({
+      commands: [makeCommand()],
+      favorites: [],
+      seedsInitialized: true,
+      hydrated: true,
+    });
+    render(<ScheduleForm schedule={null} onClose={vi.fn()} />);
+
+    fireEvent.change(screen.getByPlaceholderText("e.g. Nightly backup"), {
+      target: { value: "Nightly DB" },
+    });
+    act(() => {
+      fireEvent.click(screen.getAllByRole("button", { name: "Run target" })[1]);
+    });
+    act(() => {
+      fireEvent.click(screen.getByRole("option", { name: "Build" }));
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    });
+
+    const [input] = createSchedule.mock.calls[0] as [{ categoryId?: string }];
+    expect("categoryId" in input).toBe(false);
+  });
 });

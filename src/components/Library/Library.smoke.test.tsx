@@ -35,7 +35,7 @@ vi.mock("../../utils/historyRepository", () => ({
 }));
 
 vi.mock("../../utils/miniappRepository", () => ({
-  listMiniAppsFromDb: vi.fn().mockResolvedValue([]),
+  listMiniAppsFromDb: vi.fn().mockResolvedValue({ miniapps: [], skipped: [] }),
   getMiniAppFromDb: vi.fn().mockResolvedValue(null),
   saveMiniAppInDb: vi.fn().mockResolvedValue(undefined),
   deleteMiniAppInDb: vi.fn().mockResolvedValue(undefined),
@@ -50,6 +50,11 @@ vi.mock("../../utils/platform", () => ({
 const triggerWorkflowRun = vi.fn().mockResolvedValue("run-1");
 vi.mock("../../services/workflowRunner", () => ({
   triggerWorkflowRun: (...args: unknown[]) => triggerWorkflowRun(...args),
+}));
+
+const triggerCommandRun = vi.fn().mockResolvedValue("run-1");
+vi.mock("../../services/commandRunner", () => ({
+  triggerCommandRun: (...args: unknown[]) => triggerCommandRun(...args),
 }));
 
 const openMiniAppWindow = vi.fn().mockResolvedValue(undefined);
@@ -153,7 +158,7 @@ function resetStores(): void {
     editorWorkflowId: null,
     currentView: "library",
     commandEditorTarget: null,
-    miniappEditorId: null,
+    miniappEditorTarget: null,
     miniappRunnerId: null,
     scheduleEditorTarget: null,
   });
@@ -175,9 +180,10 @@ function renderLibrary(): void {
  * no-op rather than a wipe.
  */
 async function renderLibraryWithMiniApps(): Promise<void> {
-  vi.mocked(listMiniAppsFromDb).mockResolvedValue(
-    useMiniAppStore.getState().miniapps,
-  );
+  vi.mocked(listMiniAppsFromDb).mockResolvedValue({
+    miniapps: useMiniAppStore.getState().miniapps,
+    skipped: [],
+  });
   await act(async () => {
     render(
       <ContextMenuProvider>
@@ -207,6 +213,7 @@ beforeEach(() => {
   // the next test's fresh render.
   window.localStorage.clear();
   triggerWorkflowRun.mockClear();
+  triggerCommandRun.mockClear();
   listOpenMiniAppWindows.mockReset().mockResolvedValue([]);
 });
 afterEach(() => {
@@ -274,7 +281,7 @@ describe("Library tabs", () => {
     expect(useUIStore.getState().editorWorkflowId).toBeNull();
   });
 
-  it("double-clicking a workflow opens the read-only view, not the editor", () => {
+  it("double-clicking a workflow runs it", () => {
     const wf = makeWorkflow();
     useWorkflowStore.setState({ workflows: [wf], hydrated: true });
     useUIStore.setState({
@@ -289,12 +296,13 @@ describe("Library tabs", () => {
       fireEvent.doubleClick(screen.getByText("Deploy pipeline"));
     });
 
-    // The view modal opened — and navigation did NOT change to the editor.
-    expect(screen.getByRole("dialog")).toBeTruthy();
+    // The run started — and no read-only view modal opened.
+    expect(triggerWorkflowRun).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "wf-1" }),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(useUIStore.getState().currentView).toBe("library");
     expect(useUIStore.getState().editorWorkflowId).toBeNull();
-    // The modal shows the workflow name and a Close button.
-    expect(screen.getByRole("button", { name: "Close" })).toBeTruthy();
   });
 
   it("right-click View on a workflow opens the read-only view modal", () => {
@@ -326,7 +334,10 @@ describe("Library tabs", () => {
     renderLibrary();
 
     act(() => {
-      fireEvent.doubleClick(screen.getByText("Deploy pipeline"));
+      fireEvent.contextMenu(screen.getByText("Deploy pipeline"));
+    });
+    act(() => {
+      fireEvent.click(screen.getByRole("menuitem", { name: "View" }));
     });
     const dialog = screen.getByRole("dialog");
 
@@ -618,7 +629,10 @@ describe("Library — filters persist across a tab switch", () => {
       hydrated: true,
     });
     useUIStore.setState({ libraryTab: "workflows" });
-    vi.mocked(listMiniAppsFromDb).mockResolvedValue([]);
+    vi.mocked(listMiniAppsFromDb).mockResolvedValue({
+      miniapps: [],
+      skipped: [],
+    });
     await act(async () => {
       renderLibrary();
     });
@@ -681,7 +695,7 @@ describe("Library Commands tab — editor navigation", () => {
     });
   });
 
-  it("double-clicking a command tile opens the read-only view modal, not the editor", () => {
+  it("double-clicking a command tile runs the command", () => {
     useCommandStore.setState({
       commands: [makeCommand({ id: "c-1", name: "Build app" })],
       favorites: [],
@@ -690,14 +704,15 @@ describe("Library Commands tab — editor navigation", () => {
     });
     renderLibrary();
 
-    // Double-click opens the read-only view modal first (editing is explicit
-    // via the modal's Edit button or the context menu).
+    // Double-click runs the command (the view modal stays explicit).
     act(() => {
       fireEvent.doubleClick(screen.getByText("Build app"));
     });
 
-    expect(screen.getByRole("dialog")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Close" })).toBeTruthy();
+    expect(triggerCommandRun).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "c-1" }),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(useUIStore.getState().currentView).toBe("library");
     expect(useUIStore.getState().commandEditorTarget).toBeNull();
   });
@@ -733,7 +748,10 @@ describe("Library Commands tab — editor navigation", () => {
     renderLibrary();
 
     act(() => {
-      fireEvent.doubleClick(screen.getByText("Build app"));
+      fireEvent.contextMenu(screen.getByText("Build app"));
+    });
+    act(() => {
+      fireEvent.click(screen.getByRole("menuitem", { name: "View" }));
     });
     const dialog = screen.getByRole("dialog");
 
@@ -946,13 +964,16 @@ describe("Library Mini-Apps tab", () => {
     });
 
     expect(useUIStore.getState().currentView).toBe("miniapp-editor");
-    expect(useUIStore.getState().miniappEditorId).toBe("ma-1");
+    expect(useUIStore.getState().miniappEditorTarget).toEqual({
+      mode: "edit",
+      miniappId: "ma-1",
+    });
   });
 
   it("New Mini-App navigates to the editor with no target id", async () => {
     useUIStore.setState({
       libraryTab: "miniapps",
-      miniappEditorId: "ma-1",
+      miniappEditorTarget: { mode: "edit", miniappId: "ma-1" },
     });
     useMiniAppStore.setState({
       miniapps: [makeMiniApp({ id: "ma-1" })],
@@ -968,7 +989,10 @@ describe("Library Mini-Apps tab", () => {
     });
 
     expect(useUIStore.getState().currentView).toBe("miniapp-editor");
-    expect(useUIStore.getState().miniappEditorId).toBeNull();
+    expect(useUIStore.getState().miniappEditorTarget).toEqual({
+      mode: "create",
+      miniappId: null,
+    });
   });
 
   it("right-click Delete raises a confirm dialog, and confirming removes the mini-app", async () => {

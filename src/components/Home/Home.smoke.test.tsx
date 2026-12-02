@@ -1,7 +1,7 @@
 // Smoke test for the Home view's command tiles. The Home page surfaces
 // favorite and recently-run commands; its tiles must offer the same edit
-// flow as the Library (right-click -> Edit, or double-click) so the two
-// pages stay consistent.
+// flow as the Library (right-click -> Edit) so the two pages stay
+// consistent. Double-click runs the tile's object.
 //
 // We mock the repository surfaces (IPC) so the test never crosses the
 // Tauri boundary, but the stores and the Home component run unchanged.
@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
 
-// The WorkflowView modal (opened by double-clicking a workflow card) renders
+// The WorkflowView modal (opened via the View button / context menu) renders
 // the same @xyflow/react canvas the editor uses. @xyflow/react needs a layout
 // engine jsdom lacks, so stub it to lightweight elements — the value here is
 // the modal wiring, not the canvas's own rendering.
@@ -47,7 +47,7 @@ vi.mock("../../utils/historyRepository", () => ({
 }));
 
 vi.mock("../../utils/miniappRepository", () => ({
-  listMiniAppsFromDb: vi.fn().mockResolvedValue([]),
+  listMiniAppsFromDb: vi.fn().mockResolvedValue({ miniapps: [], skipped: [] }),
   getMiniAppFromDb: vi.fn().mockResolvedValue(null),
   saveMiniAppInDb: vi.fn().mockResolvedValue(undefined),
   deleteMiniAppInDb: vi.fn().mockResolvedValue(undefined),
@@ -57,6 +57,11 @@ vi.mock("../../utils/miniappRepository", () => ({
 const triggerWorkflowRun = vi.fn().mockResolvedValue("run-1");
 vi.mock("../../services/workflowRunner", () => ({
   triggerWorkflowRun: (...args: unknown[]) => triggerWorkflowRun(...args),
+}));
+
+const triggerCommandRun = vi.fn().mockResolvedValue("run-1");
+vi.mock("../../services/commandRunner", () => ({
+  triggerCommandRun: (...args: unknown[]) => triggerCommandRun(...args),
 }));
 
 const openMiniAppWindow = vi.fn().mockResolvedValue(undefined);
@@ -151,7 +156,7 @@ function resetStores(): void {
     commandEditorTarget: null,
     commandEditorDirty: false,
     editorWorkflowId: null,
-    miniappEditorId: null,
+    miniappEditorTarget: null,
   });
 }
 
@@ -183,6 +188,7 @@ function seedRecentWorkflow(): void {
 beforeEach(() => {
   resetStores();
   triggerWorkflowRun.mockClear();
+  triggerCommandRun.mockClear();
 });
 afterEach(() => {
   resetStores();
@@ -213,7 +219,7 @@ describe("Home command tiles — edit flow", () => {
     });
   });
 
-  it("double-clicking a command tile opens the read-only view modal, not the editor", () => {
+  it("double-clicking a command tile runs the command", () => {
     seedFavorite();
     renderHome();
 
@@ -221,11 +227,11 @@ describe("Home command tiles — edit flow", () => {
       fireEvent.doubleClick(screen.getByText("Build app"));
     });
 
-    // The view modal opened — and navigation did NOT change to the editor.
-    expect(screen.getByRole("dialog")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Close" })).toBeTruthy();
-    // The four requested fields are present (script value + labels).
-    expect(screen.getByText("echo build")).toBeTruthy();
+    // The run started — and no read-only view modal opened.
+    expect(triggerCommandRun).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "c-1" }),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(useUIStore.getState().currentView).toBe("home");
     expect(useUIStore.getState().commandEditorTarget).toBeNull();
   });
@@ -251,7 +257,10 @@ describe("Home command tiles — edit flow", () => {
     renderHome();
 
     act(() => {
-      fireEvent.doubleClick(screen.getByText("Build app"));
+      fireEvent.contextMenu(screen.getByText("Build app"));
+    });
+    act(() => {
+      fireEvent.click(screen.getByRole("menuitem", { name: "View" }));
     });
     const dialog = screen.getByRole("dialog");
 
@@ -287,7 +296,7 @@ describe("Home workflow cards — edit & delete flow", () => {
     expect(useUIStore.getState().editorWorkflowId).toBe("wf-1");
   });
 
-  it("double-clicking a workflow card opens the read-only view modal, not the editor", () => {
+  it("double-clicking a workflow card runs the workflow", () => {
     seedRecentWorkflow();
     renderHome();
 
@@ -295,9 +304,11 @@ describe("Home workflow cards — edit & delete flow", () => {
       fireEvent.doubleClick(screen.getByText("Deploy pipeline"));
     });
 
-    // The view modal opened — and navigation did NOT change to the editor.
-    expect(screen.getByRole("dialog")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Close" })).toBeTruthy();
+    // The run started — and no read-only view modal opened.
+    expect(triggerWorkflowRun).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "wf-1" }),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(useUIStore.getState().currentView).toBe("home");
     expect(useUIStore.getState().editorWorkflowId).toBeNull();
   });
@@ -323,7 +334,10 @@ describe("Home workflow cards — edit & delete flow", () => {
     renderHome();
 
     act(() => {
-      fireEvent.doubleClick(screen.getByText("Deploy pipeline"));
+      fireEvent.contextMenu(screen.getByText("Deploy pipeline"));
+    });
+    act(() => {
+      fireEvent.click(screen.getByRole("menuitem", { name: "View" }));
     });
     const dialog = screen.getByRole("dialog");
 
@@ -383,7 +397,7 @@ describe("Home mini-app tiles — favorites section", () => {
     expect(openMiniAppWindow).toHaveBeenCalledWith("ma-1");
   });
 
-  it("double-clicking a mini-app tile navigates to its editor", () => {
+  it("double-clicking a mini-app tile opens its standalone window", () => {
     seedFavoriteMiniApp();
     renderHome();
 
@@ -391,8 +405,8 @@ describe("Home mini-app tiles — favorites section", () => {
       fireEvent.doubleClick(screen.getByText("VPN Panel"));
     });
 
-    expect(useUIStore.getState().currentView).toBe("miniapp-editor");
-    expect(useUIStore.getState().miniappEditorId).toBe("ma-1");
+    expect(openMiniAppWindow).toHaveBeenCalledWith("ma-1");
+    expect(useUIStore.getState().currentView).toBe("home");
   });
 
   it("right-click Favorite toggles the mini-app's favorite flag", () => {

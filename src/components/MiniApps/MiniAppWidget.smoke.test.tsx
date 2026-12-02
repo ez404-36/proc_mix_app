@@ -21,6 +21,7 @@ vi.mock("../../services/commandRunner", () => ({
 
 vi.mock("@tauri-apps/plugin-opener", () => ({
   openPath: vi.fn().mockResolvedValue(undefined),
+  openUrl: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock("../../services/miniappPathPicker", () => ({
@@ -39,7 +40,7 @@ vi.mock("@arco-design/web-react", () => ({
 
 import "../../i18n";
 import { Message } from "@arco-design/web-react";
-import { openPath } from "@tauri-apps/plugin-opener";
+import { openPath, openUrl } from "@tauri-apps/plugin-opener";
 import { pickArtifactPath } from "../../services/miniappPathPicker";
 import { triggerCommandRun } from "../../services/commandRunner";
 import type { StatusResult } from "../../services/miniappStatusPoller";
@@ -439,6 +440,71 @@ describe("MiniAppWidget — button", () => {
     expect(triggerCommandRun).not.toHaveBeenCalled();
   });
 
+  it("a confirm prompt blocks the run until the dialog confirms", async () => {
+    renderWidget(buttonWidget({ confirm: "Really connect to ${host}?" }), {
+      artifactValues: { host: "prod-1" },
+    });
+
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: /Connect/ }));
+    });
+
+    // No run until the dialog says yes, and the `${artifact}` reference is
+    // resolved at click time against the current values.
+    expect(triggerCommandRun).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(
+      within(screen.getByRole("dialog")).getByText("Really connect to prod-1?"),
+    ).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.click(
+        within(screen.getByRole("dialog")).getByRole("button", {
+          name: "Confirm",
+        }),
+      );
+    });
+
+    expect(triggerCommandRun).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("cancelling the confirm dialog does not run the action", async () => {
+    renderWidget(buttonWidget({ confirm: "Really connect?" }));
+
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: /Connect/ }));
+    });
+    expect(triggerCommandRun).not.toHaveBeenCalled();
+
+    await act(async () => {
+      fireEvent.click(
+        within(screen.getByRole("dialog")).getByRole("button", {
+          name: "Cancel",
+        }),
+      );
+    });
+
+    expect(triggerCommandRun).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("a broken button never reaches the confirm dialog", () => {
+    renderWidget(
+      buttonWidget({
+        confirm: "Really connect?",
+        action: { kind: "commandRef", commandId: "missing" },
+      }),
+    );
+
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: /Connect/ }));
+    });
+
+    expect(triggerCommandRun).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("surfaces a toast when triggerCommandRun throws unexpectedly", async () => {
     vi.mocked(triggerCommandRun).mockRejectedValueOnce(new Error("boom"));
     renderWidget(buttonWidget());
@@ -570,6 +636,43 @@ describe("MiniAppWidget — toggle", () => {
 
     const [cmd] = vi.mocked(triggerCommandRun).mock.calls[0];
     expect(cmd.script).toBe("vpn down");
+  });
+
+  it("shows is-pending and ignores clicks while the on/off action runs", async () => {
+    let settle: (id: string | null) => void = () => {};
+    vi.mocked(triggerCommandRun).mockReturnValueOnce(
+      new Promise((resolve) => {
+        settle = resolve;
+      }),
+    );
+    renderWidget(toggleWidget());
+
+    const rootBefore = document.querySelector(".miniapp-widget__toggle");
+    expect(rootBefore?.className).not.toContain("is-pending");
+
+    act(() => {
+      fireEvent.click(screen.getByRole("switch", { name: "VPN" }));
+    });
+
+    // Pending is runtime-only state on the widget root: the row is dimmed
+    // via the class, the switch is disabled, and a second click during the
+    // run cannot fire another action.
+    const root = document.querySelector(".miniapp-widget__toggle");
+    expect(root?.className).toContain("is-pending");
+    const toggle = screen.getByRole("switch", { name: "VPN" });
+    expect((toggle as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => {
+      fireEvent.click(toggle);
+    });
+    expect(triggerCommandRun).toHaveBeenCalledTimes(1);
+
+    // Settling clears the pending state (the optimistic transition after
+    // the spawn is separate and needs a status source — not tested here).
+    await act(async () => {
+      settle("exec-1");
+    });
+    const rootAfter = document.querySelector(".miniapp-widget__toggle");
+    expect(rootAfter?.className).not.toContain("is-pending");
   });
 
   it("derives ON from an onValue match on the mapped LABEL", () => {
@@ -1439,5 +1542,602 @@ describe("MiniAppWidget — card chrome", () => {
     const el = document.querySelector(".miniapp-widget");
     expect(el).not.toBeNull();
     expect(el?.className).toContain("miniapp-widget--chromeless");
+  });
+});
+
+// --- W1 value widgets: slider / select / checklist -------------------------
+
+describe("value widgets", () => {
+  function sliderWidget(
+    overrides: Partial<Extract<WidgetSpec, { kind: "slider" }>> = {},
+  ): WidgetSpec {
+    return {
+      id: "slider-1",
+      kind: "slider",
+      layout: LAYOUT,
+      label: "Brightness",
+      name: "volume",
+      targetArtifact: "configPath",
+      min: 0,
+      max: 100,
+      step: 5,
+      ...overrides,
+    };
+  }
+
+  it("slider shows the stored value and writes edits into the artifact", () => {
+    const onArtifactChange = vi.fn();
+    renderWidget(sliderWidget(), {
+      artifactValues: { configPath: "40" },
+      onArtifactChange,
+    });
+
+    const range = screen.getByLabelText("Brightness") as HTMLInputElement;
+    expect(range.value).toBe("40");
+
+    act(() => {
+      fireEvent.change(range, { target: { value: "65" } });
+    });
+    expect(onArtifactChange).toHaveBeenCalledWith("configPath", "65");
+  });
+
+  it("a self-storing slider writes into its own name", () => {
+    const onArtifactChange = vi.fn();
+    renderWidget(
+      sliderWidget({ name: "volume", targetArtifact: undefined }),
+      { artifactValues: { volume: "40" }, onArtifactChange },
+    );
+
+    const range = screen.getByLabelText("Brightness") as HTMLInputElement;
+    expect(range.value).toBe("40");
+
+    act(() => {
+      fireEvent.change(range, { target: { value: "65" } });
+    });
+    expect(onArtifactChange).toHaveBeenCalledWith("volume", "65");
+  });
+
+  it("slider falls back to min when the artifact holds a non-numeric value", () => {
+    renderWidget(sliderWidget(), { artifactValues: { configPath: "abc" } });
+
+    expect((screen.getByLabelText("Brightness") as HTMLInputElement).value).toBe(
+      "0",
+    );
+  });
+
+  it("slider defaults to max (100%) when no value is stored yet", () => {
+    renderWidget(sliderWidget(), {});
+
+    expect((screen.getByLabelText("Brightness") as HTMLInputElement).value).toBe(
+      "100",
+    );
+  });
+
+  it("slider clamps an out-of-range stored value", () => {
+    renderWidget(sliderWidget(), { artifactValues: { configPath: "500" } });
+
+    expect((screen.getByLabelText("Brightness") as HTMLInputElement).value).toBe(
+      "100",
+    );
+  });
+
+  it("slider displays the unit next to the value", () => {
+    renderWidget(sliderWidget({ unit: "%" }), {
+      artifactValues: { configPath: "40" },
+    });
+
+    expect(screen.getByText("40%")).toBeTruthy();
+  });
+
+  function selectWidget(
+    overrides: Partial<Extract<WidgetSpec, { kind: "select" }>> = {},
+  ): WidgetSpec {
+    return {
+      id: "select-1",
+      kind: "select",
+      layout: LAYOUT,
+      label: "Mode",
+      name: "modeChoice",
+      targetArtifact: "configPath",
+      options: [
+        { value: "on", label: "Enabled" },
+        { value: "", label: "Disabled" },
+      ],
+      ...overrides,
+    };
+  }
+
+  // The runner select hosts the app's own `Dropdown` (portal popup, themed
+  // trigger) instead of a native `<select>`: pick = open trigger, click the
+  // portal option row. The trigger BUTTON carries the aria-label.
+  function openSelectAndGetOptions(): HTMLElement[] {
+    fireEvent.click(screen.getByRole("button", { name: "Mode" }));
+    return screen.getAllByRole("option");
+  }
+
+  it("select writes the picked option's VALUE (not its label)", () => {
+    const onArtifactChange = vi.fn();
+    renderWidget(selectWidget(), {
+      // Start unselected — the Dropdown is a no-op when the picked value is
+      // already committed, so the pick must come from a different state.
+      artifactValues: { configPath: "" },
+      onArtifactChange,
+    });
+
+    const options = openSelectAndGetOptions();
+    // Picking the "Enabled" row writes its explicit value, not its label.
+    fireEvent.click(options.find((o) => o.textContent?.startsWith("Enabled"))!);
+    expect(onArtifactChange).toHaveBeenCalledWith("configPath", "on");
+  });
+
+  it("a self-storing select writes into its own name", () => {
+    const onArtifactChange = vi.fn();
+    renderWidget(
+      selectWidget({ name: "modeChoice", targetArtifact: undefined }),
+      { artifactValues: { modeChoice: "" }, onArtifactChange },
+    );
+
+    const options = openSelectAndGetOptions();
+    fireEvent.click(options.find((o) => o.textContent?.startsWith("Enabled"))!);
+    expect(onArtifactChange).toHaveBeenCalledWith("modeChoice", "on");
+  });
+
+  it("select falls back to the label when the option has no explicit value", () => {
+    const onArtifactChange = vi.fn();
+    renderWidget(selectWidget(), {
+      artifactValues: { configPath: "" },
+      onArtifactChange,
+    });
+
+    const options = openSelectAndGetOptions();
+    fireEvent.click(options.find((o) => o.textContent?.startsWith("Disabled"))!);
+    expect(onArtifactChange).toHaveBeenCalledWith("configPath", "Disabled");
+  });
+
+  it("select renders unselected when the stored value matches no option", () => {
+    renderWidget(selectWidget(), { artifactValues: { configPath: "gone" } });
+
+    // The closed trigger shows the "—" unset placeholder for a stale value
+    // (plus the dropdown's decorative chevron).
+    expect(screen.getByRole("button", { name: "Mode" }).textContent).toContain("—");
+  });
+
+  function checklistWidget(
+    overrides: Partial<Extract<WidgetSpec, { kind: "checklist" }>> = {},
+  ): WidgetSpec {
+    return {
+      id: "checklist-1",
+      kind: "checklist",
+      layout: LAYOUT,
+      label: "Categories",
+      name: "tags",
+      targetArtifact: "configPath",
+      options: [
+        { value: "cache", label: "Cache" },
+        { value: "logs", label: "Logs" },
+      ],
+      ...overrides,
+    };
+  }
+
+  it("checklist derives checked rows from the comma-joined artifact", () => {
+    renderWidget(checklistWidget(), {
+      artifactValues: { configPath: "cache, logs" },
+    });
+
+    expect(
+      (screen.getByLabelText("Cache") as HTMLInputElement).checked,
+    ).toBe(true);
+    expect(
+      (screen.getByLabelText("Logs") as HTMLInputElement).checked,
+    ).toBe(true);
+  });
+
+  it("checklist checks a row by writing the joined artifact value", () => {
+    const onArtifactChange = vi.fn();
+    renderWidget(checklistWidget(), {
+      artifactValues: { configPath: "cache" },
+      onArtifactChange,
+    });
+
+    act(() => {
+      fireEvent.click(screen.getByLabelText("Logs"));
+    });
+    expect(onArtifactChange).toHaveBeenCalledWith("configPath", "cache, logs");
+  });
+
+  it("checklist unchecks a row by removing it from the joined value", () => {
+    const onArtifactChange = vi.fn();
+    renderWidget(checklistWidget(), {
+      artifactValues: { configPath: "cache, logs" },
+      onArtifactChange,
+    });
+
+    act(() => {
+      fireEvent.click(screen.getByLabelText("Logs"));
+    });
+    expect(onArtifactChange).toHaveBeenCalledWith("configPath", "cache");
+  });
+});
+
+// --- W2 numeric widgets: gauge / sparkline ---------------------------------
+
+describe("numeric widgets", () => {
+  // The gauge/sparkline renderers resolve their source against the command
+  // store; the suite-wide beforeEach empties it, so seed the referenced id.
+  beforeEach(() => {
+    useCommandStore.setState({ commands: [makeCommand()] });
+  });
+
+  const OK_RESULT: StatusResult = {
+    state: "ok",
+    label: "42",
+    color: "var(--color-danger)",
+    rawValue: 42,
+  };
+
+  function gaugeWidget(
+    overrides: Partial<Extract<WidgetSpec, { kind: "gauge" }>> = {},
+  ): WidgetSpec {
+    return {
+      id: "gauge-1",
+      kind: "gauge",
+      layout: LAYOUT,
+      label: "CPU",
+      source: { kind: "commandRef", commandId: "cmd-1" },
+      intervalMs: 5000,
+      mapping: { mode: "numeric" },
+      min: 0,
+      max: 100,
+      unit: "%",
+      ...overrides,
+    };
+  }
+
+  it("gauge shows the formatted value + unit and colours the fill", () => {
+    renderWidget(gaugeWidget(), { statusResult: OK_RESULT });
+
+    expect(screen.getByText("42%")).toBeTruthy();
+    const fill = document.querySelector(
+      ".miniapp-widget__gauge-fill",
+    ) as HTMLElement;
+    expect(fill.style.width).toBe("42%");
+    expect(fill.style.backgroundColor).toContain("var(--color-danger)");
+  });
+
+  it("gauge clamps an out-of-scale value to the bar", () => {
+    renderWidget(gaugeWidget(), {
+      statusResult: { state: "ok", label: "500", rawValue: 500 },
+    });
+    const fill = document.querySelector(
+      ".miniapp-widget__gauge-fill",
+    ) as HTMLElement;
+    expect(fill.style.width).toBe("100%");
+  });
+
+  it("gauge shows a placeholder before the first probe settles", () => {
+    renderWidget(gaugeWidget());
+    expect(screen.getByText("—")).toBeTruthy();
+  });
+
+  function sparklineWidget(
+    overrides: Partial<Extract<WidgetSpec, { kind: "sparkline" }>> = {},
+  ): WidgetSpec {
+    return {
+      id: "spark-1",
+      kind: "sparkline",
+      layout: LAYOUT,
+      label: "Load",
+      source: { kind: "commandRef", commandId: "cmd-1" },
+      intervalMs: 5000,
+      mapping: { mode: "numeric" },
+      historyDepth: 3,
+      ...overrides,
+    };
+  }
+
+  it("sparkline accumulates session history across probe ticks", () => {
+    const { rerender } = render(widgetElement(sparklineWidget(), {}));
+    rerender(
+      widgetElement(sparklineWidget(), {
+        statusResult: { state: "ok", label: "1", rawValue: 1 },
+      }),
+    );
+    rerender(
+      widgetElement(sparklineWidget(), {
+        statusResult: { state: "ok", label: "2", rawValue: 2 },
+      }),
+    );
+    rerender(
+      widgetElement(sparklineWidget(), {
+        statusResult: { state: "ok", label: "3", rawValue: 3 },
+      }),
+    );
+
+    expect(screen.getByText("3")).toBeTruthy();
+    // historyDepth 3 — the oldest sample is evicted, so exactly 3 bars remain.
+    const bars = document.querySelectorAll(".miniapp-widget__sparkline-bar");
+    expect(bars.length).toBe(3);
+  });
+
+  it("sparkline ignores a non-numeric probe value", () => {
+    const { rerender } = render(widgetElement(sparklineWidget(), {}));
+    rerender(
+      widgetElement(sparklineWidget(), {
+        statusResult: { state: "ok", label: "down", rawValue: "down" },
+      }),
+    );
+    expect(screen.getByText("—")).toBeTruthy();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Table
+// ---------------------------------------------------------------------------
+
+describe("MiniAppWidget — table", () => {
+  function tableWidget(
+    overrides: Partial<Extract<WidgetSpec, { kind: "table" }>> = {},
+  ): WidgetSpec {
+    return {
+      id: "w-table",
+      kind: "table",
+      layout: LAYOUT,
+      label: "Processes",
+      source: { kind: "inline", script: "ps -eo pid,comm" },
+      intervalMs: 5000,
+      columns: [
+        { name: "pid", index: 0 },
+        { name: "name", index: 1 },
+      ],
+      rowActions: [
+        { label: "Kill", script: "kill ${row.pid}", shell: "bash" },
+      ],
+      ...overrides,
+    };
+  }
+
+  const settledRows = (rawValue: unknown) =>
+    ({ state: "ok", label: "Processes", rawValue }) as const;
+
+  it("renders header titles (falling back to names) and one row per output line", () => {
+    renderWidget(
+      tableWidget({ columns: [
+        { name: "pid", index: 0, title: "PID" },
+        { name: "name", index: 1 },
+      ] }),
+      { statusResult: settledRows("123 firefox\n456 chrome") },
+    );
+
+    expect(screen.getByText("PID")).toBeTruthy();
+    expect(screen.getByText("name")).toBeTruthy();
+    expect(screen.getByText("123")).toBeTruthy();
+    expect(screen.getByText("firefox")).toBeTruthy();
+    expect(screen.getByText("456")).toBeTruthy();
+    expect(screen.getByText("chrome")).toBeTruthy();
+  });
+
+  it("clicking a row action passes the row's cells as row.* variableValues", async () => {
+    renderWidget(tableWidget(), {
+      statusResult: settledRows("123 firefox"),
+      artifactValues: { configPath: "/etc/app.conf" },
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Kill" }));
+    });
+
+    expect(triggerCommandRun).toHaveBeenCalledTimes(1);
+    const [cmd, opts] = vi.mocked(triggerCommandRun).mock.calls[0];
+    expect(cmd.script).toBe("kill ${row.pid}");
+    expect(opts?.variableValues).toEqual({
+      configPath: "/etc/app.conf",
+      "row.pid": "123",
+      "row.name": "firefox",
+    });
+  });
+
+  it("applies a row action's runAsAdmin and shell to the inline command", async () => {
+    renderWidget(
+      tableWidget({
+        rowActions: [{ label: "Kill", script: "kill ${row.pid}", runAsAdmin: true, shell: "bash" }],
+      }),
+      { statusResult: settledRows("123 firefox") },
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Kill" }));
+    });
+
+    const [cmd] = vi.mocked(triggerCommandRun).mock.calls[0];
+    expect(cmd.runAsAdmin).toBe(true);
+    expect(cmd.shell).toBe("bash");
+  });
+
+  it("skips output lines whose cells do not cover every column", () => {
+    renderWidget(tableWidget(), {
+      // "one-cell" / "junk" produce fewer cells than the two configured
+      // columns → skipped entirely, never rendered with holes.
+      statusResult: settledRows("one-cell\n123 firefox\njunk"),
+    });
+
+    expect(screen.queryByText("one-cell")).toBeNull();
+    expect(screen.queryByText("junk")).toBeNull();
+    expect(screen.getByText("123")).toBeTruthy();
+    expect(screen.getByText("firefox")).toBeTruthy();
+  });
+
+  it("splits cells by the configured delimiter instead of whitespace", () => {
+    renderWidget(
+      tableWidget({
+        delimiter: "|",
+        columns: [
+          { name: "pid", index: 0 },
+          { name: "name", index: 1 },
+        ],
+      }),
+      { statusResult: settledRows("123|firefox") },
+    );
+
+    expect(screen.getByText("123")).toBeTruthy();
+    expect(screen.getByText("firefox")).toBeTruthy();
+  });
+
+  it("renders the broken-source badge instead of a table", () => {
+    useCommandStore.setState({ commands: [] });
+    renderWidget(
+      tableWidget({ source: { kind: "commandRef", commandId: "gone" } }),
+      { statusResult: settledRows("123 firefox") },
+    );
+
+    expect(document.querySelector(".miniapp-widget__table")).toBeNull();
+    expect(screen.getByText("Linked command is missing")).toBeTruthy();
+  });
+
+  it("renders the probe-error badge when the probe failed", () => {
+    renderWidget(tableWidget(), {
+      statusResult: {
+        state: "error",
+        messageKey: "miniapps.runner.status.probeFailed",
+        params: { status: "failed" },
+      },
+    });
+
+    expect(document.querySelector(".miniapp-widget__table")).toBeNull();
+    expect(screen.getByText(/Status check did not succeed/)).toBeTruthy();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// W5 — log viewer
+// ---------------------------------------------------------------------------
+
+describe("MiniAppWidget — log viewer (W5)", () => {
+  function logViewerWidget(
+    overrides: Partial<Extract<WidgetSpec, { kind: "log-viewer" }>> = {},
+  ): WidgetSpec {
+    return {
+      id: "w-log",
+      kind: "log-viewer",
+      layout: LAYOUT,
+      label: "Journal",
+      source: { kind: "inline", script: "journalctl -n 5" },
+      intervalMs: 5000,
+      maxLines: 100,
+      autoScroll: true,
+      ...overrides,
+    };
+  }
+
+  function okOutput(text: string): StatusResult {
+    return { state: "ok", label: "", rawValue: text };
+  }
+
+  it("appends each probe tick's output into the session buffer", () => {
+    const { rerender } = renderWidgetWithRerender(logViewerWidget(), {
+      statusResult: okOutput("line-1"),
+    });
+
+    rerender(logViewerWidget(), { statusResult: okOutput("line-2") });
+    rerender(logViewerWidget(), { statusResult: okOutput("line-3") });
+
+    const body = document.querySelector(".miniapp-widget__log");
+    expect(body).not.toBeNull();
+    expect(body?.textContent).toContain("line-1");
+    expect(body?.textContent).toContain("line-2");
+    expect(body?.textContent).toContain("line-3");
+  });
+
+  it("caps the buffer at maxLines (oldest lines drop off)", () => {
+    const { rerender } = renderWidgetWithRerender(logViewerWidget({ maxLines: 2 }), {
+      statusResult: okOutput("a"),
+    });
+    rerender(logViewerWidget({ maxLines: 2 }), { statusResult: okOutput("b") });
+    rerender(logViewerWidget({ maxLines: 2 }), { statusResult: okOutput("c") });
+
+    const body = document.querySelector(".miniapp-widget__log");
+    expect(body?.textContent).not.toContain("a");
+    expect(body?.textContent).toContain("b");
+    expect(body?.textContent).toContain("c");
+  });
+
+  it("splits multi-line probe output into separate lines", () => {
+    renderWidget(logViewerWidget(), { statusResult: okOutput("l1\nl2\n") });
+
+    expect(document.querySelectorAll(".miniapp-widget__log-line")).toHaveLength(2);
+  });
+
+  it("the clear button empties the buffer without stopping polling", () => {
+    const { rerender } = renderWidgetWithRerender(logViewerWidget(), {
+      statusResult: okOutput("first"),
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    expect(document.querySelector(".miniapp-widget__log")?.textContent).not.toContain("first");
+
+    // A later probe tick appends again — clearing did not detach the widget.
+    rerender(logViewerWidget(), { statusResult: okOutput("second") });
+    expect(document.querySelector(".miniapp-widget__log")?.textContent).toContain("second");
+  });
+
+  it("renders the broken-source badge instead of the log body", () => {
+    useCommandStore.setState({ commands: [] });
+    renderWidget(
+      logViewerWidget({ source: { kind: "commandRef", commandId: "gone" } }),
+      { statusResult: okOutput("ignored") },
+    );
+
+    expect(document.querySelector(".miniapp-widget__log")).toBeNull();
+    expect(screen.getByText("Linked command is missing")).toBeTruthy();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// W5 — link
+// ---------------------------------------------------------------------------
+
+describe("MiniAppWidget — link (W5)", () => {
+  function linkWidget(
+    overrides: Partial<Extract<WidgetSpec, { kind: "link" }>> = {},
+  ): WidgetSpec {
+    return {
+      id: "w-link",
+      kind: "link",
+      layout: LAYOUT,
+      label: "Docs",
+      url: "https://${host}/docs",
+      ...overrides,
+    };
+  }
+
+  it("resolves ${artifact} references at display time and opens through openUrl", async () => {
+    renderWidget(linkWidget(), { artifactValues: { host: "example.com" } });
+
+    const button = screen.getByRole("button");
+    expect(button.textContent).toContain("https://example.com/docs");
+    fireEvent.click(button);
+    await vi.waitFor(() => {
+      expect(openUrl).toHaveBeenCalledWith("https://example.com/docs");
+    });
+  });
+
+  it("opens a plain url verbatim", async () => {
+    renderWidget(linkWidget({ url: "https://example.com/plain" }));
+
+    fireEvent.click(screen.getByRole("button"));
+    await vi.waitFor(() => {
+      expect(openUrl).toHaveBeenCalledWith("https://example.com/plain");
+    });
+  });
+
+  it("surfaces an opener failure through the Arco toast", async () => {
+    vi.mocked(openUrl).mockRejectedValueOnce(new Error("no handler"));
+    renderWidget(linkWidget({ url: "https://example.com/plain" }));
+
+    fireEvent.click(screen.getByRole("button"));
+    await vi.waitFor(() => {
+      expect(Message.error).toHaveBeenCalledWith(
+        expect.stringContaining("no handler"),
+      );
+    });
   });
 });

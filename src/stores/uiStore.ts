@@ -4,6 +4,7 @@ import type {
   CommandEditorTarget,
   CommandViewState,
   LibraryTab,
+  MiniAppEditorTarget,
   MiniAppViewState,
   ScheduleEditorTarget,
   ScheduleViewState,
@@ -98,13 +99,13 @@ interface UIState {
   scheduleEditorTarget: ScheduleEditorTarget | null;
   /**
    * Target for the full-screen mini-app editor (`miniapp-editor` view).
-   * `null` means "create a new mini-app"; a string is an existing
-   * `MiniApp.id` to edit. Set by the Mini-Apps list's New / Edit actions
-   * right before navigating to the editor; read by the editor view to
-   * resolve the mini-app to edit. Transient — not persisted, mirroring
-   * `editorWorkflowId`.
+   * `null` means the view is not active. Set by the Library's New / Edit
+   * mini-app actions right before navigating to the editor; read by the
+   * editor view to resolve the mini-app to edit (or the blank draft to
+   * create, with optional category pre-fill). Transient — not persisted,
+   * mirroring `commandEditorTarget`.
    */
-  miniappEditorId: string | null;
+  miniappEditorTarget: MiniAppEditorTarget | null;
   /**
    * The mini-app a `miniapp-runner` view should open. Set right before
    * navigating to the runner from the list's Run action. Transient — not
@@ -158,14 +159,28 @@ interface UIState {
   /**
    * Per-list sort + display-mode preferences for the Library Commands /
    * Workflows tabs and the Scheduler list. Persisted so the user's chosen
-   * sort, view mode, page size, and (commands-only) grouping survive
-   * restarts. The current pagination page is NOT held here — it is transient
-   * component state that resets on filter/sort/mode changes.
+   * sort, view mode, page size, and grouping survive restarts. The current
+   * pagination page is NOT held here — it is transient component state that
+   * resets on filter/sort/mode changes.
    */
   commandsView: CommandViewState;
   workflowsView: WorkflowViewState;
   miniappsView: MiniAppViewState;
   schedulesView: ScheduleViewState;
+  /**
+   * Library display mode: `"lists"` renders the classic per-entity tabs;
+   * `"categories"` renders the unified by-category view (every entity type
+   * grouped under its category — the Phase-1 PoC of the "projects" display
+   * mode, see docs/ideas/projects-mode.md). Persisted like the view prefs.
+   */
+  libraryDisplayMode: "lists" | "categories";
+  /**
+   * Category filter for the unified `"categories"` display mode. `""` =
+   * all categories (same sentinel as `ALL_CATEGORIES`); the special
+   * `UNCATEGORIZED_FILTER` sentinel (see LibraryByCategory) selects only
+   * the synthetic uncategorized group.
+   */
+  libraryCategoryFilter: string;
   setView: (v: View) => void;
   setLibraryTab: (tab: LibraryTab) => void;
   setEditorWorkflowId: (id: string | null) => void;
@@ -173,7 +188,7 @@ interface UIState {
   /** Update (or clear, with `null`) the live editor Script body. */
   setCommandEditorLiveScript: (script: string | null) => void;
   setScheduleEditorTarget: (target: ScheduleEditorTarget | null) => void;
-  setMiniappEditorId: (id: string | null) => void;
+  setMiniappEditorTarget: (target: MiniAppEditorTarget | null) => void;
   setMiniappRunnerId: (id: string | null) => void;
   setCommandEditorDirty: (dirty: boolean) => void;
   setMiniappEditorDirty: (dirty: boolean) => void;
@@ -207,6 +222,10 @@ interface UIState {
   updateMiniappsView: (patch: Partial<MiniAppViewState>) => void;
   /** Merge a partial patch into the Schedules list view preference. */
   updateSchedulesView: (patch: Partial<ScheduleViewState>) => void;
+  /** Switch the Library display mode (lists ↔ unified categories). */
+  setLibraryDisplayMode: (mode: "lists" | "categories") => void;
+  /** Set the unified-view category filter (`""` = all categories). */
+  setLibraryCategoryFilter: (category: string) => void;
 }
 
 /**
@@ -230,7 +249,7 @@ const GUARDED_EDITOR_VIEWS = {
   },
   "miniapp-editor": {
     dirtyKey: "miniappEditorDirty",
-    reset: { miniappEditorDirty: false, miniappEditorId: null },
+    reset: { miniappEditorDirty: false, miniappEditorTarget: null },
   },
 } as const satisfies Record<
   string,
@@ -255,6 +274,8 @@ interface PersistedUIState {
   workflowsView: WorkflowViewState;
   miniappsView: MiniAppViewState;
   schedulesView: ScheduleViewState;
+  libraryDisplayMode: "lists" | "categories";
+  libraryCategoryFilter: string;
 }
 
 export const useUIStore = create<UIState>()(
@@ -262,11 +283,13 @@ export const useUIStore = create<UIState>()(
     (set) => ({
       currentView: "home",
       libraryTab: "commands",
+      libraryDisplayMode: "lists",
+      libraryCategoryFilter: "",
       editorWorkflowId: null,
       commandEditorTarget: null,
       commandEditorLiveScript: null,
       scheduleEditorTarget: null,
-      miniappEditorId: null,
+      miniappEditorTarget: null,
       miniappRunnerId: null,
       commandEditorDirty: false,
       miniappEditorDirty: false,
@@ -294,7 +317,7 @@ export const useUIStore = create<UIState>()(
         set({ commandEditorLiveScript: script }),
       setScheduleEditorTarget: (target) =>
         set({ scheduleEditorTarget: target }),
-      setMiniappEditorId: (id) => set({ miniappEditorId: id }),
+      setMiniappEditorTarget: (target) => set({ miniappEditorTarget: target }),
       setMiniappRunnerId: (id) => set({ miniappRunnerId: id }),
       setCommandEditorDirty: (dirty) => set({ commandEditorDirty: dirty }),
       setMiniappEditorDirty: (dirty) => set({ miniappEditorDirty: dirty }),
@@ -345,6 +368,9 @@ export const useUIStore = create<UIState>()(
         set((s) => ({ miniappsView: { ...s.miniappsView, ...patch } })),
       updateSchedulesView: (patch) =>
         set((s) => ({ schedulesView: { ...s.schedulesView, ...patch } })),
+      setLibraryDisplayMode: (mode) => set({ libraryDisplayMode: mode }),
+      setLibraryCategoryFilter: (category) =>
+        set({ libraryCategoryFilter: category }),
     }),
     {
       name: "procmix-ui",
@@ -359,6 +385,8 @@ export const useUIStore = create<UIState>()(
         workflowsView: state.workflowsView,
         miniappsView: state.miniappsView,
         schedulesView: state.schedulesView,
+        libraryDisplayMode: state.libraryDisplayMode,
+        libraryCategoryFilter: state.libraryCategoryFilter,
       }),
     },
   ),

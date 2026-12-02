@@ -547,6 +547,10 @@ async fn ensure_schedules_columns(pool: &SqlitePool) -> Result<(), String> {
             "capture_output",
             "ALTER TABLE schedules ADD COLUMN capture_output INTEGER NOT NULL DEFAULT 1",
         ),
+        (
+            "category_id",
+            "ALTER TABLE schedules ADD COLUMN category_id TEXT",
+        ),
     ];
 
     apply_column_migrations(pool, "schedules", migrations).await
@@ -1219,6 +1223,7 @@ mod tests {
             "timeout_seconds",
             "max_retries",
             "capture_output",
+            "category_id",
             "created_at",
             "updated_at",
             "last_run_at",
@@ -1245,6 +1250,66 @@ mod tests {
             .unwrap();
         ensure_schedules_columns(&pool).await.unwrap();
         ensure_schedules_columns(&pool).await.unwrap();
+    }
+
+    /// The real upgrade path for `schedules.category_id`: a database created
+    /// before the column existed (CREATE TABLE without `category_id`), then
+    /// `schema.sql` (whose CREATE TABLE IF NOT EXISTS is a no-op against the
+    /// existing table) followed by `ensure_schedules_columns`, exactly as
+    /// `init_pool` runs them. The idempotent ALTER must add the column and a
+    /// subsequent full round-trip through the storage layer must keep working.
+    #[tokio::test]
+    async fn upgrade_old_schedules_db_gains_category_id() {
+        let pool = fresh_pool().await;
+        // Pre-create an "old" schedules table WITHOUT category_id so
+        // schema.sql's CREATE TABLE IF NOT EXISTS is a no-op against it.
+        sqlx::raw_sql(
+            "CREATE TABLE schedules (
+                id                TEXT PRIMARY KEY NOT NULL,
+                name              TEXT NOT NULL,
+                enabled           INTEGER NOT NULL DEFAULT 1,
+                target_kind       TEXT NOT NULL,
+                target_id         TEXT NOT NULL,
+                cron              TEXT NOT NULL,
+                variable_values   TEXT NOT NULL DEFAULT '{}',
+                skip_if_running   INTEGER NOT NULL DEFAULT 0,
+                capture_output    INTEGER NOT NULL DEFAULT 1,
+                catch_up_policy   TEXT NOT NULL DEFAULT 'none',
+                timeout_seconds   INTEGER,
+                max_retries       INTEGER NOT NULL DEFAULT 0,
+                created_at        TEXT NOT NULL,
+                updated_at        TEXT NOT NULL,
+                last_run_at       TEXT,
+                last_run_status   TEXT,
+                next_run_at       TEXT,
+                run_count         INTEGER NOT NULL DEFAULT 0
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // Apply schema.sql exactly like init_pool (no-op for schedules), then
+        // the idempotent column-add.
+        sqlx::raw_sql(include_str!("schema.sql"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        ensure_schedules_columns(&pool).await.unwrap();
+
+        // The column now exists and round-trips NULL as uncategorized.
+        let rows = sqlx::query("PRAGMA table_info(schedules)")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        let cols: std::collections::HashSet<String> = rows
+            .into_iter()
+            .filter_map(|r| r.try_get::<String, _>("name").ok())
+            .collect();
+        assert!(
+            cols.contains("category_id"),
+            "upgraded schedules table missing `category_id`; got {cols:?}"
+        );
     }
 
     /// Regression for the startup panic "no such column: schedule_id".

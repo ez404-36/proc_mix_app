@@ -11,6 +11,7 @@
 // the status label as the honest source of truth.
 
 import type { StatusResult } from "../services/miniappStatusPoller";
+import type { MiniAppWidget } from "../types";
 
 /** Outcome of {@link resolveToggleOnState}. */
 export interface ToggleOnState {
@@ -88,4 +89,46 @@ export function resolveToggleOnState(
     return { isOn: true, matched: true };
   }
   return { isOn: false, matched: true };
+}
+
+/**
+ * Widget ids whose polling is PAUSED right now, derived from the toggle
+ * widgets' live positions. A toggle with `pausesPollingOf` freezes its
+ * target widgets' polling while it is NOT on — the first-class "pause the
+ * readings log" control that used to require a marker-file handshake.
+ *
+ * Pause semantics (all conservative, never surprising):
+ *   - a toggle WITHOUT a status probe can never pause: an unknown position
+ *     must not silence widgets;
+ *   - an unsettled / in-flight toggle probe does not pause either — the
+ *     panel always STARTS fully running and freezes only after the switch's
+ *     real position is known;
+ *   - an ON (or unconfigured-onValue-but-successful) toggle never pauses;
+ *   - a toggle never pauses ITSELF: its own probe is what determines the
+ *     position, so silencing it would latch the panel.
+ */
+export function collectPausedWidgetIds(
+  widgets: ReadonlyArray<MiniAppWidget>,
+  statusResults: Readonly<Record<string, StatusResult>>,
+): Set<string> {
+  const paused = new Set<string>();
+  for (const widget of widgets) {
+    if (widget.kind !== "toggle") continue;
+    const targets = widget.pausesPollingOf ?? [];
+    if (targets.length === 0 || widget.status === undefined) continue;
+    const result = statusResults[widget.id];
+    if (
+      result === undefined ||
+      result.state === "loading" ||
+      result.state === "idle"
+    ) {
+      continue;
+    }
+    const { isOn } = resolveToggleOnState(result, widget.status.onValue);
+    if (isOn) continue;
+    for (const target of targets) {
+      if (target !== widget.id) paused.add(target);
+    }
+  }
+  return paused;
 }

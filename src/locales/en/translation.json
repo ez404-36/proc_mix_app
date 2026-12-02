@@ -26,6 +26,10 @@
     "search": "Search",
     "apply": "Apply"
   },
+  "appStartup": {
+    "errorTitle": "App failed to start",
+    "errorHint": "Restart ProcMix (npm run tauri dev)"
+  },
   "nav": {
     "home": "Home",
     "library": "Library",
@@ -81,9 +85,18 @@
     "filterByCategory": "Filter by category",
     "allCategories": "All categories",
     "clearFilters": "Clear filters",
+    "createButton": "Create",
+    "createEntityTitle": "What do you want to create?",
+    "createEntityCommandDesc": "A runnable command template: script, variables, environment.",
+    "createEntityWorkflowDesc": "A chain of commands and steps in the visual editor.",
+    "createEntityScheduleDesc": "Runs automatically on a cron schedule.",
+    "createEntityMiniAppDesc": "A visual control panel built from widgets.",
     "deleteConfirmTitle": "Delete command?",
     "deleteConfirm": "Delete \"{{name}}\"? You can restore it from the History view, though older entries are eventually purged.",
-    "newCommandLabel": "Command"
+    "newCommandLabel": "Command",
+    "modeLists": "Lists",
+    "modeCategories": "By categories",
+    "categoriesEmpty": "Nothing in the library yet. Create something with the 'Create' button."
   },
   "listView": {
     "controls": "List controls",
@@ -411,7 +424,7 @@
     "tabs": {
       "commands": "Commands",
       "workflows": "Workflows",
-    "schedules": "Scheduler",
+      "schedules": "Scheduler",
       "miniapps": "Mini-Apps"
     },
     "new": "New workflow",
@@ -466,6 +479,12 @@
         "enterValue": "Enter value"
       },
       "brokenCommand": "Linked command is missing",
+      "tableActionsColumn": "Actions",
+      "logViewer": {
+        "clear": "Clear",
+        "empty": "No output yet."
+      },
+      "linkOpenFailed": "Failed to open link: {{message}}",
       "toggleTurningOn": "Turning on…",
       "toggleTurningOff": "Turning off…",
       "toggleUnverified": "unverified",
@@ -487,8 +506,13 @@
       "tabs": {
         "interface": "Interface",
         "console": "Console",
-        "runningCount": "{{count}} running"
-      }
+        "runningCount": "{{count}} running",
+        "finishedCount": "{{count}} finished"
+      },
+      "sparkline": {
+        "chartAria": "Value-over-time chart: hover to see each sample's time and value"
+      },
+      "notifyFailed": "Could not show the system notification: {{message}}. Check the notification daemon (try notify-send in a terminal) and Do Not Disturb."
     },
     "console": {
       "empty": "No output yet.",
@@ -544,9 +568,17 @@
         "toggle": "Toggle",
         "status": "Status",
         "artifact": "Artifact",
-        "text": "Text"
+        "text": "Text",
+        "slider": "Slider",
+        "select": "Selector",
+        "checklist": "Multi-selector",
+        "gauge": "Gauge",
+        "sparkline": "Sparkline",
+        "table": "Table",
+        "log-viewer": "Log viewer",
+        "link": "Link"
       },
-      "deleteWidget": "Delete widget",
+      "deleteWidget": "Delete",
       "label": "Label",
       "labelPlaceholder": "Connect",
       "action": "Action",
@@ -555,7 +587,8 @@
       "actionType": {
         "label": "Action type",
         "commandRef": "Existing command",
-        "inline": "Inline script"
+        "inline": "Inline script",
+        "http": "HTTP request"
       },
       "selectCommand": "Select a command",
       "noCommands": "No commands available.",
@@ -577,7 +610,16 @@
       "intervalMs": "Poll interval (ms)",
       "intervalMsHint": "Minimum 1000 ms.",
       "testProbe": "Test probe now",
-      "testProbeHint": "Runs the script above once, right now, using no artifact values — a script that references ${var} will show a normal error below, not crash.",
+      "testProbeHint": "Runs the source above once with the panel's initial artifact / value-widget values — the same substitution the runner performs.",
+      "httpUrl": "URL",
+      "httpUrlPlaceholder": "https://api.example.com/status",
+      "httpMethod": "Method",
+      "httpHeaders": "Headers",
+      "httpHeadersPlaceholder": "Authorization=Bearer ${token}",
+      "httpHeadersHint": "One KEY=VALUE per line. Values support ${name} references.",
+      "httpBody": "Body",
+      "httpBodyPlaceholder": "{\"city\": \"Moscow\"}",
+      "httpBodyHint": "Sent as the request body (POST only). Supports ${name} references.",
       "testProbeRawOutput": "Raw output",
       "testProbePreview": "With your current rules, this maps to:",
       "mapping": "Mapping",
@@ -587,7 +629,52 @@
         "label": "Mode",
         "raw": "Raw",
         "mapped": "Mapped",
-        "hint": "Raw shows the probe's value as-is. Mapped uses the rules below to turn it into a label and colour."
+        "numeric": "Numeric",
+        "hint": "Raw shows the probe's value as-is. Mapped uses the rules below to turn it into a label and colour.",
+        "numericHint": "Extracts the first number from the probe's value. A band applies from its value upwards (highest match wins); values below every band use the default colour."
+      },
+      "gauge": {
+        "min": "Min",
+        "max": "Max",
+        "rangeHint": "Scale bounds — the value is clamped into [min, max]. Min must be less than max."
+      },
+      "sparkline": {
+        "historyDepth": "History depth",
+        "historyDepthHint": "How many recent values to chart (2–120). The history is session-scoped — it resets when the panel closes.",
+        "visibleBars": "Visible bars",
+        "visibleBarsHint": "How many of the last values fit on screen (1–120, default 20); older samples are reachable via horizontal scroll. Fresh samples stay pinned to the right edge until you scroll into history."
+      },
+      "logViewer": {
+        "maxLines": "Buffer size (lines)",
+        "maxLinesHint": "How many recent lines the session keeps (1–500). The buffer is session-scoped — it resets when the panel closes or you press Clear.",
+        "autoScroll": "Auto-scroll"
+      },
+      "linkUrl": "URL",
+      "linkUrlPlaceholder": "https://example.com/page",
+      "linkUrlHint": "The address to open. Supports ${name} artifact references.",
+      "table": {
+        "delimiter": "Cell delimiter",
+        "delimiterHint": "Split each output line by this string. Leave empty to split on whitespace.",
+        "columns": "Columns",
+        "columnsHint": "Each probe output line becomes a row. Index is the 0-based cell position in the line; the Name becomes the row variable ${row.<name>}.",
+        "columnName": "Column name",
+        "columnNamePlaceholder": "pid",
+        "columnIndex": "Column index",
+        "columnTitle": "Column title",
+        "columnTitlePlaceholder": "PID",
+        "removeColumn": "Remove column",
+        "addColumn": "Add column",
+        "rowActions": "Row actions",
+        "rowActionsHint": "Buttons shown on every row. Run as administrator is configured per action.",
+        "rowActionShellHint": "One script + shell runs on EVERY platform the panel targets — a bash script will not run on Windows. For a cross-platform panel keep the commands neutral or skip row actions entirely.",
+        "rowActionLabel": "Button label",
+        "rowActionLabelPlaceholder": "Kill",
+        "rowActionScript": "Script",
+        "rowActionScriptPlaceholder": "kill ${row.pid}",
+        "removeRowAction": "Remove action",
+        "addRowAction": "Add action",
+        "rowVars": "Available in scripts: {{vars}}.",
+        "rowVarsEmpty": "Name at least one column to get ${row.<column>} variables."
       },
       "rules": "Rules",
       "rulesHint": "The first rule whose match strategy matches the raw output wins. If none match, the raw output is shown.",
@@ -612,8 +699,18 @@
       },
       "removeRule": "Remove rule",
       "addRule": "Add rule",
+      "notify": {
+        "enable": "Enable notifications",
+        "rulesHint": "A notification fires when the probe's value TRANSITIONS from \"no rule matched\" to \"some rule matched\" — not on every matching tick.",
+        "title": "Title",
+        "titlePlaceholder": "${appName} is down",
+        "body": "Body",
+        "bodyPlaceholder": "Host ${host}: ${reason}",
+        "dedupHint": "While the value keeps matching, no repeat notification is sent — only after it returns to \"no match\"."
+      },
       "artifactName": "Name",
       "artifactNameHint": "Used as ${name} to reference this artifact's value in other fields",
+      "usedByHint": "Used by: {{widgets}}. Renaming updates every reference automatically.",
       "artifactNameInvalid": "Only English letters, numbers, and underscore (must start with a letter)",
       "value": "Value",
       "valuePlaceholder": "/etc/openvpn/client.ovpn",
@@ -625,6 +722,47 @@
         "text": "Text",
         "secret": "Secret"
       },
+      "targetArtifact": "Artifact",
+      "targetArtifactPlaceholder": "Choose an artifact…",
+      "targetArtifactHint": "Name of a panel artifact — the widget writes its value there, available to other widgets as ${name}.",
+      "targetArtifactNoArtifacts": "Add an artifact widget to the panel first.",
+      "targetArtifactNone": "— no projection",
+      "sliderNameProjectionHint": "Unused while projecting into an artifact.",
+      "slider": {
+        "min": "Min",
+        "max": "Max",
+        "step": "Step",
+        "defaultValue": "Initial value",
+        "defaultValueHint": "The thumb's starting position and the `${name}` value before the first interaction. Without an explicit value — the max.",
+        "unit": "Unit",
+        "unitPlaceholder": "%",
+        "rangeHint": "Min must be less than max. Whole numbers in the editor; imported panels may carry fractional values.",
+        "stepHint": "Positive step, no larger than the range."
+      },
+      "options": "Options",
+      "optionsHint": "The label is what the user sees; the value (if set) is written to the artifact. An empty value falls back to the label.",
+      "choice": {
+        "defaultValue": "Initial choice",
+        "defaultNone": "— (unselected)",
+        "defaultValueHint": "The option selected when the panel opens. Must equal one option's runtime value."
+      },
+      "checklist": {
+        "defaultChecks": "Initially checked",
+        "defaultChecksHint": "Check the options enabled when the panel opens. Each must equal one option's runtime value."
+      },
+      "optionLabel": "Label",
+      "optionLabelPlaceholder": "Enabled",
+      "optionValue": "Value",
+      "optionValuePlaceholder": "on",
+      "addOption": "Add option",
+      "removeOption": "Remove option",
+      "thresholds": "Colour bands",
+      "thresholdsEmpty": "No bands yet. Add one to colour values by range.",
+      "thresholdFrom": "From",
+      "thresholdFromVariable": "Variable (optional)",
+      "addThreshold": "Add band",
+      "removeThreshold": "Remove band",
+      "valueUnit": "Unit",
       "palette": "Widgets",
       "canvasEmpty": "Drag widgets here",
       "properties": "Properties",
@@ -648,12 +786,17 @@
       "deleteWidgetConfirmTitle": "Delete widget?",
       "deleteWidgetConfirm": "Delete the {{kind}} widget \"{{label}}\"? Its action, status, and mapping settings will be lost. This cannot be undone.",
       "buttonIconHint": "Shown on the button in the runner. Optional.",
+      "confirmPrompt": "Confirmation",
+      "confirmPromptPlaceholder": "Delete the selected item?",
+      "confirmPromptHint": "Asks for confirmation before the action runs. Supports ${name} artifact references. Leave empty to run immediately.",
       "widgetStyle": "Style",
       "widgetColor": "Color",
       "widgetColorDefault": "Default",
       "styleVariantFill": "Fill",
       "styleVariantOutline": "Outline",
       "onValue": "\"On\" value",
+      "pauseTargets": "Pause polling while off",
+      "pauseTargetsHint": "While the switch is not ON, the checked widgets stop polling (their last value freezes) and resume when it flips back.",
       "onValuePlaceholder": "connected",
       "onValueHint": "The status value that means the toggle is ON. Matched against the raw probe value and its mapped label (case-insensitive). Leave empty to fall back to \"the probe succeeded\".",
       "validation": {
@@ -663,6 +806,10 @@
         "labelRequired": "A label is required.",
         "commandRequired": "Select a command.",
         "scriptRequired": "A script is required.",
+        "urlRequired": "A URL is required.",
+        "urlScheme": "The URL must start with http:// or https://.",
+        "bodyPostOnly": "A request body is only allowed for POST.",
+        "headerKeyRequired": "A header has an empty key.",
         "actionRequired": "An action is required.",
         "sourceRequired": "A status source is required.",
         "artifactNameRequired": "A name is required.",
@@ -672,18 +819,61 @@
         "unknownRef": "${{{name}}} does not match any artifact or declared variable.",
         "textContentRequired": "Text content is required.",
         "fontSizeRange": "Font size must be between {{min}} and {{max}}.",
-        "secretCannotPersist": "Secret artifacts cannot be saved to disk — this option is only available for Path/Text artifacts."
+        "secretCannotPersist": "Secret artifacts cannot be saved to disk — this option is only available for Path/Text artifacts.",
+        "targetArtifactRequired": "Name the artifact this widget writes to.",
+        "targetArtifactUnknown": "No artifact named \"{{name}}\" — add an artifact widget first.",
+        "valueNameDuplicate": "Name is taken by an artifact or another value widget.",
+        "optionsRequired": "Add at least one option.",
+        "optionsTooMany": "No more than {{max}} options.",
+        "optionLabelRequired": "Option {{index}} needs a label.",
+        "optionValueComma": "Option {{index}}'s value must not contain commas — values are joined with \", \" in the artifact.",
+        "numberRequired": "A number is required.",
+        "sliderRange": "Min must be less than max.",
+        "sliderStep": "Step must be a positive number.",
+        "sliderStepRange": "Step must not exceed the range (max − min).",
+        "sliderDefaultRange": "The initial value must be between {{min}} and {{max}}.",
+        "pauseTargetDuplicate": "Pause target {{name}} is listed twice.",
+        "pauseTargetSelf": "A toggle cannot pause itself.",
+        "pauseTargetUnknown": "The pause target does not exist on the panel.",
+        "pauseTargetKind": "The pause target must be a pollable widget (status, gauge, table, log).",
+        "selectDefaultInvalid": "The initial choice must equal one option's runtime value.",
+        "checklistDefaultInvalid": "Initially checked values must be a comma-separated subset of the option values.",
+        "thresholdFromRequired": "Band {{index}} needs a number.",
+        "thresholdFromVariableUnknown": "Band {{index}}: the variable does not match any artifact or value widget on the panel.",
+        "historyDepthRange": "History depth must be between {{min}} and {{max}}.",
+        "sparklineVisibleRange": "Visible bars must be a whole number from {{min}} to {{max}}.",
+        "columnsRequired": "Add at least one column.",
+        "columnNameRequired": "Column {{index}} needs a name.",
+        "columnNameInvalid": "Column {{index}}'s name must start with a letter and use only English letters, numbers, and underscore.",
+        "duplicateColumnName": "The column name \"{{name}}\" is used more than once.",
+        "columnIndexInvalid": "Column {{index}} needs a non-negative cell index.",
+        "rowActionsTooMany": "No more than {{max}} row actions.",
+        "rowActionLabelRequired": "Row action {{index}} needs a label.",
+        "rowActionScriptRequired": "Row action {{index}} needs a script.",
+        "logMaxLinesRange": "Buffer size must be between {{min}} and {{max}}.",
+        "notifyRuleRequired": "Add at least one notification rule.",
+        "notifyRuleMatchRequired": "Notification rule {{index}} has an empty match value.",
+        "notifyTitleRequired": "A notification title is required.",
+        "notifyBodyRequired": "A notification body is required."
       },
       "undo": "Undo",
       "redo": "Redo",
-      "duplicateWidget": "Duplicate widget",
+      "duplicateWidget": "Duplicate",
       "paletteHint": "Drag onto the panel, or click to add.",
       "widgetTypeHint": {
         "button": "Runs a command or an inline script on click.",
         "toggle": "On/off switch — one command per position.",
         "status": "Polls a probe and shows the result as a badge.",
         "artifact": "A named input you can reference as ${name} elsewhere.",
-        "text": "Static text — a caption or note. Supports ${artifact} references."
+        "text": "Static text — a caption or note. Supports ${artifact} references.",
+        "slider": "Numeric slider — writes its value into an artifact.",
+        "select": "Pick one option — writes it into an artifact.",
+        "checklist": "Pick several options — writes them, comma-separated, into an artifact.",
+        "gauge": "Polls a probe and draws the numeric value as a bar on a fixed scale.",
+        "sparkline": "Polls a probe and charts the numeric value over time (session history).",
+        "table": "Polls a probe and renders each output line as a table row; rows can carry action buttons.",
+        "log-viewer": "Polls a probe and appends its output to a session log; ANSI colors are rendered.",
+        "link": "Opens a URL on click; supports ${artifact} references."
       },
       "textContent": "Text content",
       "textContentPlaceholder": "Config: ${configPath}",
@@ -716,10 +906,13 @@
         "content": "Content",
         "status": "Status",
         "mapping": "Mapping",
+        "notify": "Notifications",
         "layout": "Layout"
       },
       "artifactLabelHint": "Shown on the panel. The Name above is how you reference the value.",
       "artifactValueHint": "Starting value. The user can change it while the panel is running.",
+      "artifactPlaceholder": "Placeholder",
+      "artifactPlaceholderHint": "Hint text in the empty input. Empty — the default “Enter value”.",
       "artifactPersist": "Save value on restart",
       "artifactPersistHint": "When enabled, the value entered in the running mini-app is saved and restored next time you open it.",
       "artifactPersistSecretDisabled": "Not available for Secret artifacts.",
@@ -744,7 +937,7 @@
       },
       "systemInfo": {
         "name": "System Info",
-        "description": "Live uptime and CPU load with disk, memory, and system-details buttons"
+        "description": "Live dashboard: uptime, CPU and memory gauges with threshold alerting, a disk table, a process log, and a configurable system report"
       }
     },
     "fromTemplate": "From template",
@@ -799,6 +992,7 @@
       "editTitle": "Edit schedule",
       "name": "Name",
       "namePlaceholder": "e.g. Nightly backup",
+      "category": "Category",
       "target": "Run target",
       "targetCommand": "Command",
       "targetWorkflow": "Workflow",

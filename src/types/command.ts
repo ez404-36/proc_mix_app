@@ -382,6 +382,12 @@ export interface CommandEditorTarget {
   /** Pre-fill the Script field when entering create mode via ScriptFirstCreator. */
   initialScript?: string;
   /**
+   * Pre-fill the Category field when entering create mode from the
+   * by-category Library view ("+ Создать" flow with a specific category
+   * selected in the header). Ignored in edit mode.
+   */
+  initialCategory?: string;
+  /**
    * Scope to stamp on a newly-created command. Set to `"local"` when the
    * create flow is launched from a workflow editor (paired with
    * {@link initialWorkflowId}). Defaults to `"global"` when omitted. Ignored

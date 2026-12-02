@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 
+import type { MiniAppWidget } from "../types";
+
 import type { StatusResult } from "../services/miniappStatusPoller";
-import { resolveToggleOnState } from "./miniappToggleState";
+import {
+  collectPausedWidgetIds,
+  resolveToggleOnState,
+} from "./miniappToggleState";
 
 function ok(label: string, rawValue: unknown = label): StatusResult {
   return { state: "ok", label, rawValue };
@@ -114,5 +119,71 @@ describe("resolveToggleOnState — no onValue (legacy heuristic)", () => {
       isOn: false,
       matched: false,
     });
+  });
+});
+
+describe("collectPausedWidgetIds", () => {
+  function toggle(
+    overrides: Partial<Extract<MiniAppWidget, { kind: "toggle" }>> = {},
+  ): MiniAppWidget {
+    return {
+      id: "t1",
+      kind: "toggle",
+      layout: { x: 0, y: 0, w: 100, h: 40 },
+      label: "Recording",
+      onAction: { kind: "commandRef", commandId: "c" },
+      offAction: { kind: "commandRef", commandId: "c" },
+      ...overrides,
+    };
+  }
+  const okOn = { state: "ok" as const, label: "Recording", rawValue: "Recording" };
+  const okOff = { state: "ok" as const, label: "Paused", rawValue: "Paused" };
+
+  it("pauses the listed targets only while the switch is known-OFF", () => {
+    const widgets = [
+      toggle({
+        status: {
+          source: { kind: "inline", script: "echo Recording" },
+          intervalMs: 10000,
+          mapping: { mode: "raw" },
+          onValue: "Recording",
+        },
+        pausesPollingOf: ["log1", "gauge1"],
+      }),
+    ];
+    // Unsettled probe → no pause (panel starts fully running).
+    expect(collectPausedWidgetIds(widgets, {})).toEqual(new Set());
+    expect(
+      collectPausedWidgetIds(widgets, { t1: { state: "loading" } }),
+    ).toEqual(new Set());
+    // Known ON → nothing paused.
+    expect(
+      collectPausedWidgetIds(widgets, { t1: okOn }),
+    ).toEqual(new Set());
+    // Known OFF → both targets.
+    expect(
+      collectPausedWidgetIds(widgets, { t1: okOff }),
+    ).toEqual(new Set(["log1", "gauge1"]));
+  });
+
+  it("never pauses without a status probe, and never the toggle itself", () => {
+    const selfTargeted = [
+      toggle({
+        status: {
+          source: { kind: "inline", script: "echo Recording" },
+          intervalMs: 10000,
+          mapping: { mode: "raw" },
+          onValue: "Recording",
+        },
+        pausesPollingOf: ["t1"],
+      }),
+    ];
+    expect(
+      collectPausedWidgetIds(selfTargeted, { t1: okOff }),
+    ).toEqual(new Set());
+    const statusless = [toggle({ pausesPollingOf: ["log1"] })];
+    expect(
+      collectPausedWidgetIds(statusless, { t1: okOff }),
+    ).toEqual(new Set());
   });
 });

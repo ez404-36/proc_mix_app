@@ -127,6 +127,9 @@ export function CommandEditor(): ReactElement | null {
         categorySuggestions={allCategories}
         tagSuggestions={allTags}
         initialScript={target.mode === "create" ? target.initialScript : undefined}
+        initialCategory={
+          target.mode === "create" ? target.initialCategory : undefined
+        }
         initialScope={
           target.mode === "create" ? target.initialScope : undefined
         }

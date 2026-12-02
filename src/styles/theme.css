@@ -1,5 +1,9 @@
 :root,
 [data-theme="light"] {
+  /* Native form controls (select, checkbox, scrollbars) must follow the
+     active theme: without `color-scheme` the webview renders them with the
+     OS light palette — a white select inside a dark mini-app panel. */
+  color-scheme: light;
   --color-primary: #2563eb;
   --color-secondary: #10b981;
   /* App-owned "run" accent (green). Distinct from `--color-secondary`, which
@@ -92,6 +96,9 @@
 }
 
 [data-theme="dark"] {
+  /* See the light block: dark native controls (select dropdown, checkmarks)
+     instead of OS-light chrome. */
+  color-scheme: dark;
   --color-primary: #2563eb;
   --color-secondary: #10b981;
   --app-color-run: #10b981;
@@ -496,6 +503,71 @@ select {
   flex-shrink: 0;
 }
 
+/* View-mode toggle in a view header (e.g. the Library "Lists / By
+   categories" switch). A segmented control like the console's
+   `.output-panel__mode-toggle`, but built on the GLOBAL button tokens so it
+   renders correctly outside the console's `--console-*` token scope. */
+.view-mode-toggle {
+  display: inline-flex;
+  /* Never shrink below the label widths: the header may get tight, but a
+     squeezed segmented control just clips its labels (bug found in review). */
+  flex: none;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.view-mode-toggle__btn {
+  display: inline-flex;
+  align-items: center;
+  /* Match the height of the neighbouring `.dropdown__trigger` (8px + 8px
+     padding + ~20px content + 2px borders = 38px): the segmented control
+     adds the container's 2px borders, so 36px per button lines the two
+     header controls up exactly. */
+  min-height: 36px;
+  /* "По категориям" must stay on one line — wrapping inside the clipped
+     segmented control looks broken. */
+  white-space: nowrap;
+  padding: 6px 12px;
+  border: none;
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.view-mode-toggle__btn + .view-mode-toggle__btn {
+  border-left: 1px solid var(--color-border);
+}
+
+.view-mode-toggle__btn.is-active {
+  background: var(--color-accent-subtle);
+  color: var(--color-accent);
+}
+
+/* Sub-section title inside a unified "By categories" group body (Library):
+   a small muted heading naming one entity-type slice (Commands / Workflows /
+   Schedules / Mini-Apps) with its item count. */
+.list-group__subsection-title {
+  display: flex;
+  /* Baseline (not center) alignment: the uppercase label and the count's
+     digits have different line-box metrics, and flex-centering makes the
+     count float visibly higher than the label (bug found in review). */
+  align-items: baseline;
+  gap: 8px;
+  margin: 16px 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+.list-group__subsection-title:first-child {
+  margin-top: 0;
+}
+
 .btn__badge {
   display: inline-flex;
   align-items: center;
@@ -710,6 +782,13 @@ select {
 .library-filter-clear {
   font-size: 12px;
   padding: 2px 10px;
+}
+
+/* Reserve the clear button's slot even while inactive (visibility, NOT
+   display) so the moment it appears never reflows the tag chips next to
+   it. */
+.library-filter-clear.is-hidden {
+  visibility: hidden;
 }
 
 .list-tile__actions {
@@ -1041,6 +1120,14 @@ select {
  * otherwise widen. */
 .library-toolbar .btn--primary.btn--icon {
   padding: 6px 10px;
+}
+
+/* Standard-size create action: the unified view's "+ Создать" must match the
+ * tabs-row create buttons (default `.btn` sizing), not the enlarged toolbar
+ * variant above — same precedent as the icon-only reset. */
+.library-toolbar .btn--primary.library-toolbar__create {
+  padding: 6px 12px;
+  font-size: 13px;
 }
 
 .input {
@@ -3663,6 +3750,21 @@ body.is-editor-fullscreen .output-panel {
 
 .number-stepper__input::-webkit-outer-spin-button,
 .number-stepper__input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+/* Native number-input spinners never match the app's button language, and
+   fields where stepping makes no sense (mapping thresholds, table column
+   indices, the HTTP port) keep the plain input — so the arrows are hidden
+   for EVERY number input, not just the ones inside a NumberStepper. */
+input[type="number"] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+input[type="number"]::-webkit-outer-spin-button,
+input[type="number"]::-webkit-inner-spin-button {
   -webkit-appearance: none;
   margin: 0;
 }
@@ -7014,10 +7116,10 @@ body.is-editor-fullscreen .output-panel {
   overflow: hidden;
 }
 
-/* Delete icon button in the top-right corner of view modals (CommandView,
+/* Close icon button in the top-right corner of view modals (CommandView,
    WorkflowView, ScheduleView). `margin-left: auto` pushes it to the end of
    the flex row regardless of how many meta chips appear before it. */
-.view-header-delete {
+.view-header-close {
   margin-left: auto;
   flex-shrink: 0;
 }
@@ -10385,6 +10487,44 @@ body.is-editor-fullscreen .output-panel {
   line-height: 1.4;
 }
 
+/* ---- Library "Create entity" dialog -------------------------------------- */
+/* The by-category view's "+ Создать" entity-type picker. Same construction
+   as the mini-app template dialog above: a clickable list inside
+   `.command-form--confirm`, styled after CommandPalette's rows. */
+.entity-type-dialog__list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 12px 0 0;
+  padding: 0 12px;
+  max-height: 320px;
+  overflow: auto;
+}
+
+.entity-type-dialog__item {
+  padding: 10px 12px;
+  border-radius: 6px;
+  cursor: pointer;
+  border: 1px solid transparent;
+}
+
+.entity-type-dialog__item:hover {
+  background: var(--color-bg);
+}
+
+.entity-type-dialog__item-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-text);
+}
+
+.entity-type-dialog__item-desc {
+  margin-top: 2px;
+  font-size: 0.8125rem;
+  color: var(--color-text-muted);
+  line-height: 1.4;
+}
+
 /* ---- Mini-Apps runner ---------------------------------------------------- */
 /* Runtime widget panel for a single mini-app (the `miniapp-runner` view).
    The panel is a relative canvas: each widget is placed at its absolute
@@ -10535,6 +10675,22 @@ body.is-editor-fullscreen .output-panel {
   color: var(--color-text);
 }
 
+/* Toggle while its on/off action is executing (a runtime-only state — never
+   persisted). The whole row dims and the cursor hints that work is in
+   flight; the switch is disabled for the same window, so clicks are
+   ignored. The longer optimistic transition after the spawn keeps its own
+   "Turning on/off…" badge (see ToggleWidget). */
+.miniapp-widget__toggle.is-pending {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+/* A disabled `.toggle-switch` carries no cursor of its own, so the pending
+   cursor would stop at the switch — re-declare it for the control only. */
+.miniapp-widget__toggle.is-pending .toggle-switch {
+  cursor: progress;
+}
+
 /* Marks a switch position that is NOT verified against the real world (no
    status source, or a status source with no `onValue` mapping). */
 .miniapp-widget__unverified {
@@ -10641,6 +10797,338 @@ body.is-editor-fullscreen .output-panel {
   flex-shrink: 0;
 }
 
+/* Value widgets (slider / select / checklist): label above a control, same
+   skeleton as the artifact widget. All three write into a target artifact at
+   runtime, so they reuse the artifact widget's label/row vocabulary instead
+   of introducing a new family. */
+.miniapp-widget__slider,
+.miniapp-widget__select,
+.miniapp-widget__checklist {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.miniapp-widget__slider-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* The native range input is styled only where the browser chrome needs
+   taming: full row width and a compact height so label + slider fit the
+   48px widget floor. Track/thumb visuals stay native per platform. */
+.miniapp-widget__range-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 20px;
+  margin: 0;
+}
+
+.miniapp-widget__slider-value {
+  flex-shrink: 0;
+  min-width: 4ch;
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+
+/* The select widget hosts the app's own `Dropdown` (portal popup, themed
+   trigger) instead of a native `<select>` — the OS-drawn option popup cannot
+   follow the dark tokens. Only the geometry is adjusted: the trigger fills
+   the row under the label, matching the old native control's footprint. */
+.miniapp-widget__select .dropdown {
+  width: 100%;
+}
+
+.miniapp-widget__select .dropdown__trigger,
+.miniapp-widget__select .dropdown__value {
+  width: 100%;
+  text-align: left;
+}
+
+/* Checklist rows: a wrapping flex list of checkbox + text pairs. The native
+   checkbox is kept (its checked state is platform-standard) — no custom
+   toggle chrome is introduced for what is a plain multi-select. */
+.miniapp-widget__checklist {
+  overflow-y: auto;
+}
+
+.miniapp-widget__check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 20px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+/* Gauge widget: label above a horizontal bar + numeric readout. The bar is
+   a plain div pair (track + fill); the fill's WIDTH and COLOUR are per-probe
+   runtime data (threshold band) — genuinely dynamic inline style, the same
+   case the styling canon permits for the badge. */
+.miniapp-widget__gauge {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.miniapp-widget__gauge-bar {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--color-border);
+  overflow: hidden;
+}
+
+.miniapp-widget__gauge-fill {
+  height: 100%;
+  border-radius: 4px;
+  background: var(--color-primary);
+}
+
+.miniapp-widget__gauge-value {
+  flex-shrink: 0;
+  min-width: 4ch;
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+
+/* Sparkline widget: label above an SVG bar row + latest-value readout. The
+   SVG stretches to the available width; bars carry per-sample threshold
+   colours via the `fill` attribute (runtime data, not a hardcoded class). */
+.miniapp-widget__sparkline {
+  /* Tooltip anchor: the tip is positioned against the whole ROW so it can
+     sit above the chart without being clipped by the scroll container. */
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* The plot is the horizontal SCROLL WINDOW: it shows `visibleBars` samples
+   (1/visible of the track each); the track itself is wider whenever history
+   outgrows the window, so older samples are reachable by scrolling left.
+   A thin 4px scrollbar keeps the compact 32px chart readable. */
+.miniapp-widget__sparkline-plot {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-border) transparent;
+}
+
+.miniapp-widget__sparkline-plot::-webkit-scrollbar {
+  height: 4px;
+}
+
+.miniapp-widget__sparkline-plot::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.miniapp-widget__sparkline-plot::-webkit-scrollbar-thumb {
+  background: var(--color-border);
+  border-radius: 2px;
+}
+
+/* The scrolled content: width is set INLINE as a percentage of the visible
+   window ((total / visible) * 100) — genuinely dynamic per-widget data. */
+.miniapp-widget__sparkline-track {
+  height: 32px;
+}
+
+.miniapp-widget__sparkline-chart {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.miniapp-widget__sparkline-tip {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  transform: translateX(-50%);
+  max-width: 100%;
+  padding: 2px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.miniapp-widget__sparkline-value {
+  flex-shrink: 0;
+  min-width: 4ch;
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+
+/* Table widget: label above a compact read-only table. The card stretches
+   (`miniapp-widget--table` below) so the scroll container owns the extra
+   slot height; the compact typography mirrors `.env-snapshot-table` (small
+   uppercase headers, mono cells, hairline row separators). */
+.miniapp-widget--table {
+  justify-content: stretch;
+}
+
+.miniapp-widget--table .miniapp-widget__status {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* The log-viewer card mirrors the table contract: the ProbeShell wrapper
+   must fill the card (not size by content) so the log body's own
+   `flex: 1 + min-height: 0 + overflow-y: auto` actually engages and a
+   growing log SCROLLS inside the widget slot instead of spilling over the
+   neighbouring widgets (both directions — the base card centers overflow). */
+.miniapp-widget--log {
+  justify-content: stretch;
+}
+
+.miniapp-widget--log .miniapp-widget__status {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.miniapp-widget__table {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+}
+
+.miniapp-widget__table-grid {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.miniapp-widget__table-th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 4px 8px;
+  text-align: left;
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-text-muted);
+  background: var(--color-surface);
+  border-bottom: 1px solid var(--color-border);
+  white-space: nowrap;
+}
+
+.miniapp-widget__table-th--actions {
+  width: 1%;
+}
+
+.miniapp-widget__table-row:hover {
+  background: color-mix(in srgb, var(--color-primary) 4%, transparent);
+}
+
+.miniapp-widget__table-td {
+  padding: 3px 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--color-border) 40%, transparent);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--color-text);
+  word-break: break-all;
+}
+
+.miniapp-widget__table-td--actions {
+  white-space: nowrap;
+}
+
+.miniapp-widget__table-td--actions .btn {
+  padding: 2px 6px;
+  font-size: 12px;
+}
+
+.miniapp-widget__table-td--actions .btn + .btn {
+  margin-left: 4px;
+}
+
+/* W5 log-viewer: label + clear button over a scrollable ANSI body. The body
+   reuses the shared `--console-*` tokens (see "Design tokens" in
+   docs/ui-conventions.md) so it themes identically to OutputPanel and the
+   runner's Console tab; AnsiText's own `--ansi-*`/`--console-*` reads stay
+   correct on top of it. Like the table card, the card stretches so the log
+   body owns the remaining slot height. */
+.miniapp-widget--log {
+  justify-content: stretch;
+}
+
+.miniapp-widget--log .miniapp-widget__status {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.miniapp-widget__log-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+}
+
+.miniapp-widget__log-clear {
+  padding: 2px 6px;
+  font-size: 12px;
+}
+
+.miniapp-widget__log {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px 8px;
+  border: 1px solid var(--console-border);
+  border-radius: 6px;
+  background: var(--console-bg);
+  color: var(--console-text);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.miniapp-widget__log-line {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.miniapp-widget__log-empty {
+  color: var(--console-placeholder);
+}
+
+/* W5 link: label over a full-width `.btn--view` that opens the resolved URL.
+   The URL text truncates instead of wrapping — a long template must not
+   stretch the compact 40px-minimum card. */
+.miniapp-widget__link {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+
+.miniapp-widget__link-button {
+  width: 100%;
+  min-width: 0;
+}
+
+.miniapp-widget__link-button span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* ---- Mini-App runner tabs (Interface / Console) -------------------------- */
 /* Permanent 2-tab layout under the runner's header (`MiniAppRunner` /
    `MiniAppRunnerTabs`). The tab strip reuses the underline-tab pattern
@@ -10717,6 +11205,31 @@ body.is-editor-fullscreen .output-panel {
   font-size: 10px;
   font-weight: 700;
   line-height: 1;
+}
+
+/* Finished-runs badge: BLINKS until the user opens the Console tab (the
+   count covers finished processes not seen yet — on the tab itself they
+   are visible live, so no blink there). The distinct run-colour skin sets
+   it apart from the steady running-count badge beside it. */
+.miniapp-runner__tab-badge--finished {
+  background: var(--app-color-run);
+  animation: miniapp-runner-badge-blink 1.1s ease-in-out infinite;
+}
+
+@keyframes miniapp-runner-badge-blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.3;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .miniapp-runner__tab-badge--finished {
+    animation: none;
+  }
 }
 
 /* Console tab body: per-process view — run chips on top, the selected
@@ -11407,12 +11920,14 @@ body.is-editor-fullscreen .output-panel {
   gap: 4px;
 }
 
-/* The × affordance that appears on a selected widget (top-right corner). Its
-   pointerdown is stopped so clicking it never starts a move drag. */
+/* The × affordance that appears on a selected widget. It sits on the top
+   edge, just left of the NE corner, because the NE resize handle occupies
+   that corner and would swallow clicks aimed at the ×. Its pointerdown is
+   stopped so clicking it never starts a move drag. */
 .ma-canvas-widget__delete {
   position: absolute;
   top: -8px;
-  right: -8px;
+  right: 16px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -11507,6 +12022,38 @@ body.is-editor-fullscreen .output-panel {
   gap: 10px;
   border-top: 1px solid var(--color-border);
   padding-top: 10px;
+}
+
+/* Content ⇄ Layout tab pair in the widget inspector. Same underline-tab
+   pattern as `.library-tabs`, scaled down for the 340px panel (13px text,
+   tight padding). Not `.btn` — tab switching is navigation, not an action. */
+.ma-properties__tabs {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.ma-properties__tab {
+  padding: 6px 12px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    color 0.15s,
+    border-color 0.15s;
+}
+
+.ma-properties__tab:hover {
+  color: var(--color-text);
+}
+
+.ma-properties__tab.is-active {
+  border-bottom-color: var(--color-primary);
+  color: var(--color-text);
 }
 
 .ma-properties__group-toggle {

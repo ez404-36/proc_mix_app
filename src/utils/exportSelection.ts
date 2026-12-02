@@ -84,7 +84,12 @@ function actionCommandId(action: MiniAppAction): string | undefined {
 }
 
 /** The `commandId` a `commandRef` status source points at, or `undefined`. */
-function statusSourceCommandId(source: StatusSource): string | undefined {
+function statusSourceCommandId(
+  source: StatusSource | undefined,
+): string | undefined {
+  // `undefined` covers an untrusted widget whose `source` is missing — the
+  // caller treats it like an inline source (nothing to force-export).
+  if (source === undefined) return undefined;
   return source.kind === "commandRef" ? source.commandId : undefined;
 }
 
@@ -112,7 +117,24 @@ function collectWidgetCommandIds(widget: MiniAppWidget): string[] {
       }
       break;
     case "status":
-      push(statusSourceCommandId(widget.source));
+      // Import/export files are untrusted runtime data — a widget missing
+      // its `source` contributes nothing instead of throwing (the C3
+      // pass-through policy), exactly like an unknown kind.
+      push(statusSourceCommandId((widget as { source?: StatusSource }).source));
+      break;
+    case "gauge":
+    case "sparkline":
+      // W2 numeric widgets poll through the same StatusSource shape as a
+      // status widget — the referenced command must be force-exported with
+      // the panel or the import would wire a broken reference.
+      push(
+        statusSourceCommandId((widget as { source?: StatusSource }).source),
+      );
+      break;
+    case "table":
+      // A table's row actions are always inline; its probe source may point
+      // at a library command, which the export must include.
+      push(statusSourceCommandId((widget as { source?: StatusSource }).source));
       break;
     case "artifact":
       break;

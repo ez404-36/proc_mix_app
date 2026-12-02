@@ -49,9 +49,9 @@ export type PageSize = 10 | 25;
 
 /**
  * Generic, type-parameterised view preference for one list. `K` is the
- * list-specific sort-key union (e.g. {@link CommandSortKey}). `grouped` is
- * only meaningful for the Commands list (accordion-by-category); other
- * lists keep it `false`.
+ * list-specific sort-key union (e.g. {@link CommandSortKey}). `grouped`
+ * enables the accordion-by-category layout; every Library list supports it
+ * (commands, workflows, schedules, mini-apps).
  */
 export interface ListViewState<K extends ListSortKey> {
   sortKey: K;

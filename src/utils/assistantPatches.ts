@@ -365,7 +365,13 @@ function isMiniAppWidget(value: unknown): value is MiniAppWidget {
       value.kind === "toggle" ||
       value.kind === "status" ||
       value.kind === "artifact" ||
-      value.kind === "text")
+      value.kind === "text" ||
+      value.kind === "slider" ||
+      value.kind === "select" ||
+      value.kind === "checklist" ||
+      value.kind === "gauge" ||
+      value.kind === "sparkline" ||
+      value.kind === "table")
   );
 }
 
@@ -397,7 +403,13 @@ function miniAppWidgetShapeIssues(value: unknown, index: number): string[] {
     value.kind !== "toggle" &&
     value.kind !== "status" &&
     value.kind !== "artifact" &&
-    value.kind !== "text"
+    value.kind !== "text" &&
+    value.kind !== "slider" &&
+    value.kind !== "select" &&
+    value.kind !== "checklist" &&
+    value.kind !== "gauge" &&
+    value.kind !== "sparkline" &&
+    value.kind !== "table"
   ) {
     issues.push(`${prefix}.kind`);
   }

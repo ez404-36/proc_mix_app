@@ -60,11 +60,30 @@ export function collectArtifactSpecSources(
   const seen = new Set<string>();
   const sources: ArtifactSpecSource[] = [];
   for (const w of widgets) {
-    if (w.kind !== "artifact") continue;
-    if (!ARTIFACT_NAME_PATTERN.test(w.name)) continue;
-    if (seen.has(w.name)) continue;
-    seen.add(w.name);
-    sources.push({ name: w.name, value: w.value, variant: w.variant });
+    // Artifacts keep their full contract (name + editor default + secret
+    // variant). A self-storing value widget (slider / select / checklist
+    // WITHOUT a projection target) synthesizes a plain non-sensitive spec
+    // with an EMPTY default: the runtime value is seeded by the runner at
+    // init, and the empty default only serves the "widget was deleted since
+    // the script was written" fallback.
+    const valueWidget =
+      w.kind === "slider" || w.kind === "select" || w.kind === "checklist"
+        ? w
+        : undefined;
+    const isSelfStoringValueWidget =
+      valueWidget !== undefined &&
+      (valueWidget.targetArtifact ?? "").trim() === "";
+    const source: ArtifactSpecSource | undefined =
+      w.kind === "artifact"
+        ? { name: w.name, value: w.value, variant: w.variant }
+        : isSelfStoringValueWidget
+          ? { name: valueWidget.name, value: "", variant: "text" }
+          : undefined;
+    if (source === undefined) continue;
+    if (!ARTIFACT_NAME_PATTERN.test(source.name)) continue;
+    if (seen.has(source.name)) continue;
+    seen.add(source.name);
+    sources.push(source);
   }
   return sources;
 }

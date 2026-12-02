@@ -36,6 +36,192 @@
       })();
     </script>
     <div id="root"></div>
+    <!--
+      Boot loader + progress — identical in purpose to `miniapp-runner.html`'s
+      (keep the two in sync): the window can be shown while the webview is
+      still loading this page's module graph (seconds under `tauri dev`), and
+      without static pre-JS markup the user stares at an unpainted white
+      surface. The classic inline script runs during HTML parsing — long
+      before the deferred module entry below — showing the stage and elapsed
+      seconds; the module entry flips the stage via `window.__bootStage` right
+      before React wipes the loader from #root (the interval self-cancels).
+      Styles are inline because theme.css arrives via the JS import graph;
+      tokens carry literal mirrors of `--color-bg` as fallbacks so a
+      dark-theme user never sees a white flash. Language is read from the same
+      persisted `procmix-ui` store the theme bootstrap above uses.
+    -->
+    <style>
+      .boot-loader {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        background: var(--color-bg, #ffffff);
+        font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      }
+
+      [data-theme="dark"] .boot-loader {
+        background: var(--color-bg, #0f172a);
+      }
+
+      .boot-loader__spinner {
+        width: 28px;
+        height: 28px;
+        border-radius: 50%;
+        border: 3px solid var(--color-border, rgba(100, 116, 139, 0.25));
+        border-top-color: var(--color-primary, #2563eb);
+        animation: boot-loader-spin 0.8s linear infinite;
+      }
+
+      .boot-loader__stage {
+        margin: 0;
+        font-size: 13px;
+        color: var(--color-text-muted, #64748b);
+      }
+
+      .boot-loader__time {
+        margin: 0;
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+        color: var(--color-text-muted, #94a3b8);
+      }
+
+      @keyframes boot-loader-spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+    </style>
+    <div id="root">
+      <div class="boot-loader" role="status">
+        <div class="boot-loader__spinner"></div>
+        <p class="boot-loader__stage"></p>
+        <p class="boot-loader__time"></p>
+      </div>
+    </div>
+    <script>
+      (function () {
+        var stageEl = document.querySelector(".boot-loader__stage");
+        var timeEl = document.querySelector(".boot-loader__time");
+        if (!stageEl || !timeEl) return;
+
+        // Duplicate-document guard. WebKitGTK can append a second copy of
+        // this whole body onto the live document (duplicated chunked response
+        // on a keep-alive connection — dev-server interop bug): a second
+        // #root carrying a fresh position:fixed boot loader that then covers
+        // the working app forever (nothing wipes it — getElementById("root")
+        // keeps returning the FIRST root). If this loader's root is not the
+        // first one in the document, this whole subtree is a duplicate:
+        // remove it and skip the progress timer entirely.
+        var myRoot = stageEl.closest("#root");
+        var roots = document.querySelectorAll("#root");
+        if (myRoot && roots.length > 1 && roots[0] !== myRoot) {
+          myRoot.remove();
+          return;
+        }
+
+        var lang = "en";
+        try {
+          var stored = localStorage.getItem("procmix-ui");
+          if (stored) {
+            var parsed = JSON.parse(stored);
+            if (parsed && parsed.state && typeof parsed.state.language === "string") {
+              lang = parsed.state.language;
+            }
+          }
+        } catch (e) {
+          /* localStorage unavailable — fall back to English */
+        }
+
+        var labels =
+          lang === "ru"
+            ? {
+                modules: "Загрузка интерфейса…",
+                mount: "Запуск приложения…",
+                unit: "с",
+                minute: "мин",
+                error: "Модули не загрузились",
+                errorHint: "Перезапустите npm run tauri dev",
+                crashPrefix: "Ошибка запуска",
+              }
+            : {
+                modules: "Loading interface…",
+                mount: "Starting ProcMix…",
+                unit: "s",
+                minute: "min",
+                error: "Failed to load modules",
+                errorHint: "Restart npm run tauri dev",
+                crashPrefix: "Startup error",
+              };
+
+        var started = Date.now();
+        var stage = "modules";
+        var timer;
+
+        function render() {
+          if (!stageEl.isConnected) {
+            // React mounted and wiped the loader — stop ticking.
+            if (timer !== undefined) clearInterval(timer);
+            return;
+          }
+          // Late-arriving duplicate roots: keep only the first (see the
+          // duplicate-document guard above).
+          var extraRoots = document.querySelectorAll("#root");
+          while (extraRoots.length > 1) {
+            extraRoots[extraRoots.length - 1].remove();
+            extraRoots = document.querySelectorAll("#root");
+          }
+          stageEl.textContent = labels[stage];
+          var total = Math.floor((Date.now() - started) / 1000);
+          timeEl.textContent =
+            total < 60
+              ? total + " " + labels.unit
+              : Math.floor(total / 60) +
+                " " +
+                labels.minute +
+                " " +
+                (total % 60) +
+                " " +
+                labels.unit;
+        }
+
+        window.__bootStage = function (next) {
+          stage = next;
+          render();
+        };
+
+        // See the twin comment in miniapp-runner.html: surface module-load
+        // failures (dev server restarted / deps re-optimized mid-load) in the
+        // loader instead of spinning forever.
+        window.addEventListener(
+          "error",
+          function (e) {
+            var target = e.target;
+            if (!target || !stageEl.isConnected) return;
+            if (!target.src) {
+              // See the twin comment in miniapp-runner.html: an uncaught
+              // exception after all modules loaded — surface its message in
+              // the loader.
+              if (timer !== undefined) clearInterval(timer);
+              var msg = String(e.message || "unknown");
+              stageEl.textContent = labels.crashPrefix;
+              timeEl.textContent = msg.length > 160 ? msg.slice(0, 160) + "…" : msg;
+              return;
+            }
+            if (timer !== undefined) clearInterval(timer);
+            stageEl.textContent = labels.error;
+            timeEl.textContent = labels.errorHint;
+          },
+          true,
+        );
+
+        timer = setInterval(render, 500);
+        render();
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

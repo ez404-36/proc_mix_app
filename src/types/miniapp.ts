@@ -1,7 +1,25 @@
 import type { Shell, VariableSpec } from "./command";
 import type { Platform } from "./platform";
 
-// Контент кнопки: ссылка на библиотечную команду ИЛИ inline-скрипт.
+// Общая форма HTTP-запроса, исполняемого КОМАНДОЙ ЯДРА (Rust) — никогда не
+// `fetch` из рендерера. `${name}`-ссылки на артефакты в `url`, значениях
+// `headers` и `body` подставляются на стороне Rust тем же парсером, что и в
+// скриптах команд (`core/parser.rs`). См. `run_miniapp_http_probe`.
+export interface MiniAppHttpSpec {
+  url: string;
+  method: "GET" | "POST";
+  headers?: Record<string, string>;
+  body?: string;
+  /**
+   * Optional per-source poll interval. Wire-only for now: the status widget's
+   * own `intervalMs` remains the poller's schedule; keeping the field on the
+   * shared shape lets a future per-source override land without a migration.
+   */
+  intervalMs?: number;
+}
+
+// Контент кнопки: ссылка на библиотечную команду, inline-скрипт ИЛИ
+// HTTP-запрос (исполняется ядром, см. `run_miniapp_http_probe`).
 export type MiniAppAction =
   // Ссылка на существующую глобальную команду по id (как workflow node).
   | { kind: "commandRef"; commandId: string }
@@ -16,19 +34,53 @@ export type MiniAppAction =
       env?: Record<string, string>;
       runAsAdmin?: boolean;
       variables?: VariableSpec[];
-    };
+    }
+  | ({ kind: "http" } & MiniAppHttpSpec);
 
 // Источник значения статуса.
 export type StatusSource =
   | { kind: "commandRef"; commandId: string }
-  | { kind: "inline"; script: string; shell?: Shell; variables?: VariableSpec[] };
+  | { kind: "inline"; script: string; shell?: Shell; variables?: VariableSpec[] }
+  | ({ kind: "http" } & MiniAppHttpSpec);
+
+// Один вариант выбора для `select` / `checklist`. `value` — что попадает в
+// артефакт; когда пуст, используется `label` (см. `optionValueFor` в
+// `MiniAppWidget.tsx`).
+export interface MiniAppOption {
+  value: string;
+  label: string;
+}
+
+// Одна колонка таблицы. `name` — идентификатор колонки: он становится
+// ключом переменной построчного действия (`row.<name>`, подставляется
+// штатным core::parser на стороне Rust) и по умолчанию — заголовком
+// колонки, пока не задан явный `title`. `index` — 0-based позиция ячейки
+// в строке вывода зонда.
+export interface MiniAppTableColumn {
+  name: string;
+  index: number;
+  title?: string;
+}
+
+// Построчное действие таблицы. Всегда inline (без kind-дискриминанта
+// `MiniAppAction`): таблица не ссылается на библиотечные команды, строки
+// без самодостаточного скрипта не имеют смысла. Значения строки попадают
+// в `RunOptions.variableValues` с ключами `row.<имя колонки>`.
+export interface MiniAppTableRowAction {
+  label: string;
+  icon?: string;
+  script: string;
+  runAsAdmin?: boolean;
+  shell?: Shell;
+}
 
 // Как вывести статус из результата команды.
 export type StatusMapping = {
   // Имя поля из outputSchema (по умолчанию returnValue).
   field?: string;
-  // Преобразование строкового значения в индикатор.
-  mode: "raw" | "mapped";
+  // `numeric` извлекает первое число из значения и красит его по диапазонам
+  // `numericThresholds` (см. ниже).
+  mode: "raw" | "mapped" | "numeric";
   // Для mode: "mapped" — value -> label/color.
   rules?: {
     match: string;
@@ -39,7 +91,41 @@ export type StatusMapping = {
     label: string;
     color?: string;
   }[];
+  // Для mode: "numeric" — нижние границы диапазонов: value >= from → color.
+  // Проверяются от большего `from` к меньшему; значение ниже всех границ
+  // получает цвет по умолчанию. Верхняя граница не нужна: верхний диапазон
+  // всегда открыт («от X и выше»).
+  numericThresholds?: NumericThreshold[];
 };
+
+// Один диапазон numeric-mapping. `color` — токен вида var(--color-*).
+export interface NumericThreshold {
+  // Нижняя граница. Когда задано непустое `fromVariable`, граница берётся
+  // из ЖИВОГО значения этой переменной (артефакт/слайдер/выбор) на каждом
+  // тике, а `from` становится фолбэком на случай отсутствия/нечислового
+  // значения.
+  from: number;
+  fromVariable?: string;
+  color?: string;
+}
+
+// Одно правило notify: то же сравнение сырого значения зонда, что и у
+// правил mapping (`matchMode` по умолчанию `exact` — обратная
+// совместимость со старыми сохранёнными правилами).
+export interface MiniAppNotifyRule {
+  match: string;
+  matchMode?: "exact" | "contains" | "regex";
+}
+
+// Опциональные правила системных уведомлений у `status`-виджета. Когда сырое
+// значение зонда ПЕРЕХОДИТ из «не-матч» в «матч» (переход, а не каждый тик),
+// поллер вызывает Rust-команду системного уведомления; `title` / `body` —
+// шаблоны с `${artifact}`-ссылками (резолв и редакция секретов — Rust).
+export interface MiniAppNotifyConfig {
+  rules: MiniAppNotifyRule[];
+  title: string;
+  body: string;
+}
 
 // Положение и размер виджета на холсте редактора (в пикселях).
 export interface WidgetLayout {
@@ -84,6 +170,10 @@ export type MiniAppWidget =
       label: string;
       icon?: string;
       action: MiniAppAction;
+      // Опциональный текст подтверждения перед запуском действия. Поддерживает
+      // ссылки на артефакты вида ${name} (резолвятся на момент клика). Пусто /
+      // undefined — кнопка запускается сразу, без диалога.
+      confirm?: string;
       style?: WidgetStyle;
     }
   | {
@@ -103,6 +193,13 @@ export type MiniAppWidget =
         // эвристика «зонд завершился успешно» — см. `resolveToggleOnState`.
         onValue?: string;
       };
+      // Чьи опросы ПАУЗИТЬ, когда переключатель НЕ в положении ON. Цели —
+      // только опрашиваемые виджеты (status/gauge/sparkline/table/
+      // log-viewer), не сам переключатель. Пока состояние зонда неизвестно
+      // (первый тик / загрузка), пауза НЕ применяется — панель стартует в
+      // режиме «всё работает». Заморозка — последнее значение цели просто
+      // перестаёт обновляться, история буферов не теряется.
+      pausesPollingOf?: string[];
       style?: WidgetStyle;
     }
   | {
@@ -113,6 +210,10 @@ export type MiniAppWidget =
       source: StatusSource;
       intervalMs: number;
       mapping: StatusMapping;
+      // Опциональные notify-правила (W5). `undefined` — уведомления
+      // выключены; записи, сохранённые до появления поля, декодируются
+      // без изменений (serde default на wire-стороне).
+      notify?: MiniAppNotifyConfig;
     }
   | {
       id: string;
@@ -122,6 +223,9 @@ export type MiniAppWidget =
       label: string;
       value: string;
       variant: "path" | "text" | "secret";
+      // Placeholder shown in the empty input. Empty/undefined — the localized
+      // default («Введите значение» / "Enter value") from the renderer.
+      placeholder?: string;
       // Persist this artifact's runtime value back to the mini-app's SQLite
       // record so it survives an app restart. Default `false`/`undefined`.
       // MUST NEVER be `true` on a `secret` variant — enforced by editor
@@ -139,6 +243,136 @@ export type MiniAppWidget =
       // Отображаемый текст; поддерживает ссылки на артефакты вида ${name}.
       content: string;
       style: TextStyle;
+    }
+  | {
+      id: string;
+      kind: "slider";
+      layout: WidgetLayout;
+      label: string;
+      // Собственное имя переменной слайдера: по умолчанию значение хранится
+      // САМ слайдер (runtime-карта значений под этим именем), и на него можно
+      // ссылаться как ${name} из других виджетов и команд.
+      name: string;
+      // ОПЦИОНАЛЬНАЯ проекция: непустое имя артефакта-приёмника. Тогда
+      // значение пишется в артефакт (`onArtifactChange(targetArtifact, ...)`)
+      // вместо собственного хранения. Пусто/undefined — собственное хранение.
+      targetArtifact?: string;
+      // ЯВНОЕ начальное значение. undefined — прежнее поведение (позиция
+      // max). Заданное значение зажимается в [min, max] и становится и
+      // стартовой позицией бегунка, и значением `${name}` до первого
+      // взаимодействия — так автор управляет дефолтом, не подгоняя max.
+      defaultValue?: number;
+      min: number;
+      max: number;
+      step: number;
+      // Подпись единицы рядом со значением («%», «GiB»). Опционально.
+      unit?: string;
+      // Акцентный цвет дорожки/бегунка (accent-color). Токен вида
+      // var(--color-...) или hex; undefined — платформенный дефолт.
+      accent?: string;
+    }
+  | {
+      id: string;
+      kind: "select";
+      layout: WidgetLayout;
+      label: string;
+      // Собственное имя переменной: по умолчанию значение хранит сам виджет
+      // и доступно другим как ${name}.
+      name: string;
+      // Опциональная проекция в артефакт (см. слайдер): непусто — значение
+      // пишется в этот артефакт вместо собственного хранения.
+      targetArtifact?: string;
+      // Явный начальный выбор: ДОЛЖЕН совпадать с `value` одного из
+      // options (валидация проверяет). undefined/"" — прежнее поведение
+      // (виджет стартует невыбранным).
+      defaultValue?: string;
+      options: MiniAppOption[];
+    }
+  | {
+      id: string;
+      kind: "checklist";
+      layout: WidgetLayout;
+      label: string;
+      // Как у select: собственное имя + опциональная проекция в артефакт.
+      name: string;
+      targetArtifact?: string;
+      // Начально отмеченные значения: подмножество option values через
+      // ", " (формат рантайма). Каждый элемент должен совпадать с value
+      // одного из options (валидация проверяет). undefined/"" — ничего
+      // не отмечено.
+      defaultValue?: string;
+      options: MiniAppOption[];
+    }
+  | {
+      id: string;
+      kind: "gauge";
+      layout: WidgetLayout;
+      label: string;
+      source: StatusSource;
+      intervalMs: number;
+      mapping: StatusMapping;
+      // Шкала индикатора: значение зажимается в [min, max].
+      min: number;
+      max: number;
+      // Подпись единицы рядом со значением («%», «GiB»). Опционально.
+      unit?: string;
+    }
+  | {
+      id: string;
+      kind: "sparkline";
+      layout: WidgetLayout;
+      label: string;
+      source: StatusSource;
+      intervalMs: number;
+      mapping: StatusMapping;
+      // Сколько последних значений держать в истории сессии (2..120).
+      historyDepth: number;
+      // Сколько ПОСЛЕДНИХ значений видно на экране без прокрутки (1..120;
+      // по умолчанию 20). Когда в истории больше значений, график
+      // прокручивается горизонтально к более старым точкам. undefined —
+      // дефолт 20 (поведение до появления поля).
+      visibleBars?: number;
+      unit?: string;
+    }
+  | {
+      id: string;
+      kind: "table";
+      layout: WidgetLayout;
+      label: string;
+      // Источник строк: headless-зонд (тот же `run_miniapp_status_probe`,
+      // что у status/gauge), вывод парсится в строки таблицы на фронте.
+      source: StatusSource;
+      intervalMs: number;
+      columns: MiniAppTableColumn[];
+      rowActions: MiniAppTableRowAction[];
+      // Разделитель ячеек внутри строки вывода. Пусто/undefined — split
+      // по whitespace (см. `utils/miniappTable.parseTableRows`).
+      delimiter?: string;
+    }
+  | {
+      id: string;
+      kind: "log-viewer";
+      layout: WidgetLayout;
+      label: string;
+      // Источник строк: headless-зонд (`run_miniapp_status_probe`); вывод
+      // аппендится в сессионный буфер компонента — НЕ в SQLite и НЕ в
+      // History. Смена панели пересоздаёт виджет и сбрасывает буфер.
+      source: StatusSource;
+      intervalMs: number;
+      // Сколько последних строк держать в буфере сессии (1..500).
+      maxLines: number;
+      // Автопрокрутка вниз на новый вывод.
+      autoScroll: boolean;
+    }
+  | {
+      id: string;
+      kind: "link";
+      layout: WidgetLayout;
+      label: string;
+      // URL для открытия; поддерживает ссылки на артефакты вида ${name}
+      // (резолв в момент отображения, как у текстового виджета). Открывается
+      // системным opener-плагином ядра (`openUrl`), не `window.open`.
+      url: string;
     };
 
 // Само мини-приложение.
@@ -176,6 +410,24 @@ export interface MiniApp {
 }
 
 export type MiniAppView = "miniapps" | "miniapp-editor" | "miniapp-runner";
+
+/**
+ * Target for the full-screen mini-app editor (`miniapp-editor` view).
+ * `mode` discriminates create vs. edit; `miniappId` is the existing
+ * `MiniApp.id` to edit, or `null` when creating — mirrors the
+ * `commandEditorTarget` contract for commands.
+ */
+export interface MiniAppEditorTarget {
+  mode: "create" | "edit";
+  miniappId: string | null;
+  /**
+   * Pre-fill the category (free-form name, like every entity's
+   * `categoryId`) when entering create mode from the by-category Library
+   * view ("+ Создать" flow with a specific category selected in the
+   * header). Ignored in edit mode.
+   */
+  initialCategory?: string;
+}
 
 /**
  * Lifecycle event for a mini-app's standalone runner window, streamed on the

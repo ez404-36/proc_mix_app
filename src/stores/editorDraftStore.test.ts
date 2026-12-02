@@ -223,6 +223,32 @@ describe("useEditorDraftStore reset", () => {
   });
 });
 
+describe("useEditorDraftStore startNewDraft", () => {
+  it("starts a fresh blank draft with the category pre-filled and CLEAN baseline", () => {
+    const store = useEditorDraftStore.getState();
+    // Simulate a leftover in-progress draft from a previous session.
+    store.hydrate("wf-1", buildDraftForTarget("wf-1", [makeWorkflow()]));
+    store.setNodes((nds) => [...nds, freshNode("n-extra")]);
+
+    store.startNewDraft("Build");
+    const s = useEditorDraftStore.getState();
+    expect(s.targetId).toBeNull();
+    expect(s.currentId).toBeNull();
+    expect(s.nodes).toHaveLength(1);
+    expect(s.nodes[0]?.type).toBe("start");
+    expect(s.meta.categoryId).toBe("Build");
+    // The pre-fill must not read as an unsaved change.
+    expect(isDraftDirty(s)).toBe(false);
+  });
+
+  it("without a category it yields the plain blank draft", () => {
+    useEditorDraftStore.getState().startNewDraft(undefined);
+    const s = useEditorDraftStore.getState();
+    expect(s.meta).toEqual({ name: "", tags: [] });
+    expect(isDraftDirty(s)).toBe(false);
+  });
+});
+
 describe("useEditorDraftStore undo / redo", () => {
   it("pushHistory then undo restores the previous nodes", () => {
     const store = useEditorDraftStore.getState();
