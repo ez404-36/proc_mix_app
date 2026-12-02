@@ -5,6 +5,55 @@ All notable changes to ProcMix are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.17.0] - 2026-12-02
+
+### Added
+
+- **Mini-app dashboard widgets.** Panels can combine value controls
+  (slider, select, checklist), numeric indicators (gauge and sparkline),
+  HTTP probes/actions, tables with per-row commands, live log viewers,
+  links, notification rules, confirmation prompts, and run-in-progress
+  button state. Sliders, selects, and checklists store their value under
+  the widget name, optionally project it into an artifact, and support
+  explicit validated defaults. The editor shows where a variable is used
+  and renames every reference atomically.
+- **Ready-made dashboard templates.** The System Info template provides
+  uptime, CPU and memory gauges, high-load alerts, disk information,
+  process and connectivity logs, and a configurable report; it is
+  generated in the current UI language. Linux additionally receives an
+  OpenVPN 3 panel with a status-backed connect/disconnect switch that
+  matches the exact configuration path.
+- **Unified by-category Library view.** Commands, workflows, schedules,
+  and mini-apps can be browsed under one selected category with per-type
+  subsections. Tag chips filter that view with any-match semantics, the
+  Create flow offers the selected entity type, and schedules gained their
+  own category field and editor control.
+- **Startup loader.** The app and standalone mini-app windows paint an
+  immediate theme-aware loader with stage progress and elapsed time.
+  Module-load failures and startup exceptions are reported instead of
+  spinning indefinitely.
+- **Forward-compatible mini-app listing.** A panel written by a newer
+  build is reported with its decode reason instead of being silently
+  hidden; the stored row remains intact.
+- **Sparkline window controls.** History depth, visible bars, wall-clock
+  hover tooltips, sticky auto-follow while new samples arrive, and
+  variable-driven threshold colours are supported.
+- **Toggle-controlled polling.** Monitored widgets can pause while the
+  controlling toggle is off.
+
+### Changed
+
+- **View-modal actions.** Close moved to the header and Delete is now a
+  danger-styled footer action.
+- **Mini-app editor inspector.** Widget settings are split into Content
+  and Layout tabs, the widget name lives in the shared header, and
+  duplicate/delete actions are grouped at the top.
+
+### Fixed
+
+- **Linux window rendering.** The GTK backend is forced to X11 even under
+  Wayland, avoiding WebKitGTK frame-presentation stalls.
+
 ## [0.16.7] - 2026-11-23
 
 ### Added
