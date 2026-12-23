@@ -28,6 +28,10 @@ import {
   getMiniAppDescription,
   getMiniAppName,
 } from "../../utils/miniappLabels";
+import {
+  resolveTabPanelSize,
+  resolveWidgetTabLayout,
+} from "./MiniAppEditor/constants";
 
 /**
  * Minimum sane default interval for a status widget that forgot to set one,
@@ -510,6 +514,50 @@ export function MiniAppRunner({
     setActiveTab("interface");
   }, [miniapp?.id]);
 
+  // Interface pages (distinct from the runner-level Interface/Console tabs).
+  // Absent tabs preserve the legacy single-page panel; a widget with no tab
+  // assignment is global and therefore remains visible on every page.
+  const interfaceTabs = useMemo(() => miniapp?.tabs ?? [], [miniapp?.tabs]);
+  const [activeInterfaceTabId, setActiveInterfaceTabId] = useState<
+    string | null
+  >(null);
+  useEffect(() => {
+    setActiveInterfaceTabId((current) => {
+      if (
+        current !== null &&
+        interfaceTabs.some((tab) => tab.id === current)
+      ) {
+        return current;
+      }
+      return interfaceTabs[0]?.id ?? null;
+    });
+  }, [interfaceTabs]);
+
+  const visibleWidgets = useMemo(() => {
+    const widgets = miniapp?.widgets ?? [];
+    if (interfaceTabs.length === 0) return widgets;
+    const activeId =
+      activeInterfaceTabId ?? interfaceTabs[0]?.id ?? null;
+    if (activeId === null) return widgets;
+    return widgets.filter(
+      (widget) => (miniapp?.widgetTabs?.[widget.id] ?? "") === "" ||
+        miniapp?.widgetTabs?.[widget.id] === activeId,
+    );
+  }, [activeInterfaceTabId, interfaceTabs, miniapp]);
+
+  const activeInterfacePanelSize = resolveTabPanelSize(
+    activeInterfaceTabId ?? interfaceTabs[0]?.id ?? null,
+    miniapp?.tabPanelSizes,
+    miniapp?.panelSize ?? { w: 400, h: 320 },
+  );
+
+  const resolveVisibleLayout = (widget: (typeof visibleWidgets)[number]) =>
+    resolveWidgetTabLayout(
+      widget,
+      activeInterfaceTabId ?? interfaceTabs[0]?.id ?? null,
+      miniapp?.tabLayouts,
+    );
+
   useEffect(() => {
     const timers = persistTimersRef.current;
     return () => {
@@ -669,14 +717,27 @@ export function MiniAppRunner({
   // the editor's, has no `overflow: hidden`, so an out-of-bounds widget would
   // otherwise paint outside the border).
   const contentBottom = useMemo(() => {
-    const widgets = miniapp?.widgets ?? [];
+    const activeTabId = activeInterfaceTabId ?? interfaceTabs[0]?.id ?? null;
+    const widgets =
+      interfaceTabs.length === 0
+        ? (miniapp?.widgets ?? [])
+        : (miniapp?.widgets ?? []).filter(
+            (widget) =>
+              (miniapp?.widgetTabs?.[widget.id] ?? "") === "" ||
+              miniapp?.widgetTabs?.[widget.id] === activeTabId,
+          );
     let maxBottom = 0;
     for (const w of widgets) {
-      const bottom = w.layout.y + w.layout.h;
+      const layout = resolveWidgetTabLayout(
+        w,
+        activeTabId,
+        miniapp?.tabLayouts,
+      );
+      const bottom = layout.y + layout.h;
       if (bottom > maxBottom) maxBottom = bottom;
     }
     return maxBottom === 0 ? 0 : maxBottom + PANEL_BOTTOM_PADDING;
-  }, [miniapp]);
+  }, [activeInterfaceTabId, interfaceTabs, miniapp]);
 
   // Hydrate the store from SQLite on mount (idempotent) so a deep-link into
   // the runner — before the list ever loaded — still resolves the mini-app.
@@ -740,44 +801,75 @@ export function MiniAppRunner({
     miniapp.widgets.length === 0 ? (
       <div className="empty-state">{t("miniapps.runner.noWidgets")}</div>
     ) : (
-      <div
-        className="miniapp-runner__panel"
-        style={{
-          width: miniapp.panelSize.w,
-          minHeight: Math.max(miniapp.panelSize.h, contentBottom),
-        }}
-      >
-        {miniapp.widgets.map((widget) => (
-          <div
-            key={widget.id}
-            className="miniapp-runner__widget-slot"
-            style={{
-              left: widget.layout.x,
-              top: widget.layout.y,
-              width: widget.layout.w,
-              height: widget.layout.h,
-            }}
-          >
-            <MiniAppWidget
-              widget={widget}
-              statusResult={statusResults[widget.id]}
-              onActionComplete={handleActionComplete}
-              onExecutionStarted={(executionId) =>
-                handleExecutionStarted(widget.id, executionId)
-              }
-              hasActiveExecution={activeExecutionWidgetIds.has(widget.id)}
-              onRefreshStatus={() => refreshStatus(widget.id)}
-              artifactValues={artifactValues}
-              onArtifactChange={updateArtifactValue}
-              artifactNames={artifactNames}
-              valuesMap={valuesMap}
-              executionValues={executionValues}
-              artifactSpecs={artifactSpecs}
-              miniAppId={miniapp.id}
-              bordered={false}
-            />
+      <div className="miniapp-runner__interface">
+        {interfaceTabs.length > 0 ? (
+          <div className="miniapp-interface-tabs" role="tablist">
+            {interfaceTabs.map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={
+                  (activeInterfaceTabId ?? interfaceTabs[0]?.id) === tab.id
+                }
+                className={`miniapp-interface-tab${
+                  (activeInterfaceTabId ?? interfaceTabs[0]?.id) === tab.id
+                    ? " is-active"
+                    : ""
+                }`}
+                onClick={() => setActiveInterfaceTabId(tab.id)}
+              >
+                {tab.label}
+              </button>
+            ))}
           </div>
-        ))}
+        ) : null}
+        <div
+          className="miniapp-runner__panel"
+          style={{
+            width: activeInterfacePanelSize.w,
+            minHeight: Math.max(activeInterfacePanelSize.h, contentBottom),
+          }}
+        >
+          {visibleWidgets.length === 0 ? (
+            <div className="empty-state">{t("miniapps.runner.noWidgets")}</div>
+          ) : (
+            visibleWidgets.map((widget) => {
+              const layout = resolveVisibleLayout(widget);
+              return (
+                <div
+                  key={widget.id}
+                className="miniapp-runner__widget-slot"
+                style={{
+                  left: layout.x,
+                  top: layout.y,
+                  width: layout.w,
+                  height: layout.h,
+                }}
+              >
+                <MiniAppWidget
+                  widget={widget}
+                  statusResult={statusResults[widget.id]}
+                  onActionComplete={handleActionComplete}
+                  onExecutionStarted={(executionId) =>
+                    handleExecutionStarted(widget.id, executionId)
+                  }
+                  hasActiveExecution={activeExecutionWidgetIds.has(widget.id)}
+                  onRefreshStatus={() => refreshStatus(widget.id)}
+                  artifactValues={artifactValues}
+                  onArtifactChange={updateArtifactValue}
+                  artifactNames={artifactNames}
+                  valuesMap={valuesMap}
+                  executionValues={executionValues}
+                  artifactSpecs={artifactSpecs}
+                  miniAppId={miniapp.id}
+                  bordered={false}
+                />
+                </div>
+              );
+            })
+          )}
+        </div>
       </div>
     );
 

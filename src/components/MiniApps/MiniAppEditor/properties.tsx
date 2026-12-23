@@ -1,7 +1,20 @@
 import { ReactElement, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { EMPTY_ISSUES, MIN_PANEL_HEIGHT, MIN_PANEL_WIDTH, MIN_WIDGET_W, minWidgetHeightFor } from "./constants";
-import { MiniApp, MiniAppWidget, PanelSize, WidgetLayout } from "../../../types";
+import {
+  EMPTY_ISSUES,
+  makeWidgetId,
+  MIN_PANEL_HEIGHT,
+  MIN_PANEL_WIDTH,
+  MIN_WIDGET_W,
+  minWidgetHeightFor,
+} from "./constants";
+import {
+  MiniApp,
+  MiniAppTab,
+  MiniAppWidget,
+  PanelSize,
+  WidgetLayout,
+} from "../../../types";
 import { MiniAppValidationIssue } from "../../../utils/validateMiniApp";
 import {
   FIELD_ARTIFACT_NAME,
@@ -9,9 +22,9 @@ import {
   FIELD_VALUE_NAME,
   findIssue,
 } from "../../../utils/validateMiniApp";
-import { DropdownOption } from "../../Dropdown";
-import { CopyIcon, TrashIcon } from "../../icons";
-import { clampLayoutToPanel, clampWidgetsToPanel, collectArtifactNames } from "./constants";
+import { Dropdown, DropdownOption } from "../../Dropdown";
+import { ArrowDownIcon, ArrowUpIcon, CopyIcon, TrashIcon } from "../../icons";
+import { clampLayoutToPanel, collectArtifactNames } from "./constants";
 import { widgetDefaultValues } from "../../../utils/miniappValueDefaults";
 import {
   collectVariableRefs,
@@ -23,7 +36,9 @@ import { WidgetForm, widgetKindGlyph } from "./forms";
 
 export interface PropertiesPanelProps {
   draft: MiniApp;
+  activePanelSize: PanelSize;
   selectedWidget: MiniAppWidget | null;
+  selectedWidgetLayout: WidgetLayout | null;
   commandOptions: ReadonlyArray<DropdownOption>;
   /** Validation issues to surface inline. Empty while errors are hidden. */
   issues: ReadonlyArray<MiniAppValidationIssue>;
@@ -36,10 +51,13 @@ export interface PropertiesPanelProps {
   onUpdateWidgetLayout: (id: string, patch: Partial<WidgetLayout>) => void;
   onRemoveWidget: (id: string) => void;
   onDuplicateWidget: () => void;
+  onUpdateActivePanelSize: (panelSize: PanelSize) => void;
 }
 export function PropertiesPanel({
   draft,
+  activePanelSize,
   selectedWidget,
+  selectedWidgetLayout,
   commandOptions,
   issues,
   onUpdateDraft,
@@ -47,6 +65,7 @@ export function PropertiesPanel({
   onUpdateWidgetLayout,
   onRemoveWidget,
   onDuplicateWidget,
+  onUpdateActivePanelSize,
 }: PropertiesPanelProps): ReactElement {
   const { t } = useTranslation();
   // Content ⇄ Layout are a TAB pair (not collapsible sections): exactly one
@@ -189,7 +208,11 @@ export function PropertiesPanel({
           {t("miniapps.editor.metadataSection")}
         </span>
         <p className="form-hint">{t("miniapps.editor.selectWidget")}</p>
-        <PanelSizeFields draft={draft} onUpdateDraft={onUpdateDraft} />
+        <TabsFields draft={draft} onUpdateDraft={onUpdateDraft} />
+        <PanelSizeFields
+          panelSize={activePanelSize}
+          onChange={onUpdateActivePanelSize}
+        />
       </aside>
     );
   }
@@ -244,6 +267,24 @@ export function PropertiesPanel({
             {t("miniapps.editor.deleteWidget")}
           </button>
         </div>
+
+        <TabAssignmentField
+          tabs={draft.tabs ?? []}
+          assignment={
+            draft.widgetTabs === undefined
+              ? ""
+              : (draft.widgetTabs[selectedWidget.id] ?? "")
+          }
+          onChange={(tabId) => {
+            const next = { ...(draft.widgetTabs ?? {}) };
+            if (tabId === "") delete next[selectedWidget.id];
+            else next[selectedWidget.id] = tabId;
+            onUpdateDraft(
+              { widgetTabs: next },
+              `widgetTab:${selectedWidget.id}`,
+            );
+          }}
+        />
 
         {nameField !== null ? (
           <div className="form-field">
@@ -343,7 +384,7 @@ export function PropertiesPanel({
             aria-labelledby={`ma-props-tab-layout-${selectedWidget.id}`}
           >
             <LayoutFields
-              layout={selectedWidget.layout}
+              layout={selectedWidgetLayout ?? selectedWidget.layout}
               panelSize={draft.panelSize}
               minHeight={minWidgetHeightFor(selectedWidget.kind)}
               onChange={(patch) => onUpdateWidgetLayout(selectedWidget.id, patch)}
@@ -404,11 +445,11 @@ export function PropertiesPanel({
   );
 }
 export function PanelSizeFields({
-  draft,
-  onUpdateDraft,
+  panelSize,
+  onChange,
 }: {
-  draft: MiniApp;
-  onUpdateDraft: (patch: Partial<MiniApp>, historyKey?: string) => void;
+  panelSize: PanelSize;
+  onChange: (panelSize: PanelSize) => void;
 }): ReactElement {
   const { t } = useTranslation();
 
@@ -416,14 +457,11 @@ export function PanelSizeFields({
   // like dragging the panel's resize grip does — otherwise widgets are
   // stranded outside the border and get clipped by the runner.
   const commitPanelSize = (patch: Partial<PanelSize>): void => {
-    const panelSize: PanelSize = {
-      w: Math.max(MIN_PANEL_WIDTH, patch.w ?? draft.panelSize.w),
-      h: Math.max(MIN_PANEL_HEIGHT, patch.h ?? draft.panelSize.h),
+    const next: PanelSize = {
+      w: Math.max(MIN_PANEL_WIDTH, patch.w ?? panelSize.w),
+      h: Math.max(MIN_PANEL_HEIGHT, patch.h ?? panelSize.h),
     };
-    onUpdateDraft({
-      panelSize,
-      widgets: clampWidgetsToPanel(draft.widgets, panelSize),
-    });
+    onChange(next);
   };
 
   return (
@@ -435,13 +473,13 @@ export function PanelSizeFields({
         <div className="ma-editor__row">
           <NumberField
             label={t("miniapps.editor.panelSizeWidth")}
-            value={draft.panelSize.w}
+            value={panelSize.w}
             min={MIN_PANEL_WIDTH}
             onChange={(w) => commitPanelSize({ w })}
           />
           <NumberField
             label={t("miniapps.editor.panelSizeHeight")}
-            value={draft.panelSize.h}
+            value={panelSize.h}
             min={MIN_PANEL_HEIGHT}
             onChange={(h) => commitPanelSize({ h })}
           />
@@ -450,6 +488,161 @@ export function PanelSizeFields({
     </div>
   );
 }
+
+/** Editor for named Interface pages. Labels are user content (not i18n
+ *  keys); only the surrounding controls are translated. */
+export function TabsFields({
+  draft,
+  onUpdateDraft,
+}: {
+  draft: MiniApp;
+  onUpdateDraft: (patch: Partial<MiniApp>, historyKey?: string) => void;
+}): ReactElement {
+  const { t } = useTranslation();
+  const tabs = draft.tabs ?? [];
+  const commit = (nextTabs: MiniAppTab[]): void => {
+    const tabIds = new Set(nextTabs.map((tab) => tab.id));
+    const widgetTabs = Object.fromEntries(
+      Object.entries(draft.widgetTabs ?? {}).filter(([, tabId]) =>
+        tabIds.has(tabId),
+      ),
+    );
+    const tabLayouts = Object.fromEntries(
+      Object.entries(draft.tabLayouts ?? {}).filter(([tabId]) =>
+        tabIds.has(tabId),
+      ),
+    );
+    const tabPanelSizes = Object.fromEntries(
+      Object.entries(draft.tabPanelSizes ?? {}).filter(([tabId]) =>
+        tabIds.has(tabId),
+      ),
+    );
+    onUpdateDraft(
+      nextTabs.length === 0
+        ? {
+            tabs: undefined,
+            widgetTabs: undefined,
+            tabLayouts: undefined,
+            tabPanelSizes: undefined,
+          }
+        : { tabs: nextTabs, widgetTabs, tabLayouts, tabPanelSizes },
+      "miniAppTabs",
+    );
+  };
+  const move = (index: number, delta: -1 | 1): void => {
+    const target = index + delta;
+    if (target < 0 || target >= tabs.length) return;
+    const next = [...tabs];
+    [next[index], next[target]] = [next[target]!, next[index]!];
+    commit(next);
+  };
+
+  return (
+    <div className="ma-properties__section">
+      <div className="ma-editor__subform">
+        <span className="ma-editor__subform-title">
+          {t("miniapps.editor.tabs.title")}
+        </span>
+        {tabs.map((tab, index) => (
+          <div key={tab.id} className="ma-tabs-editor__row">
+            <input
+              className="input"
+              type="text"
+              value={tab.label}
+              aria-label={t("miniapps.editor.tabs.label")}
+              onChange={(event) =>
+                commit(
+                  tabs.map((item) =>
+                    item.id === tab.id
+                      ? { ...item, label: event.target.value }
+                      : item,
+                  ),
+                )
+              }
+            />
+            <button
+              type="button"
+              className="btn btn--ghost btn--icon"
+              aria-label={t("miniapps.editor.tabs.moveUp")}
+              disabled={index === 0}
+              onClick={() => move(index, -1)}
+            >
+              <ArrowUpIcon />
+            </button>
+            <button
+              type="button"
+              className="btn btn--ghost btn--icon"
+              aria-label={t("miniapps.editor.tabs.moveDown")}
+              disabled={index === tabs.length - 1}
+              onClick={() => move(index, 1)}
+            >
+              <ArrowDownIcon />
+            </button>
+            <button
+              type="button"
+              className="btn btn--danger btn--icon"
+              aria-label={t("miniapps.editor.tabs.delete")}
+              onClick={() => commit(tabs.filter((item) => item.id !== tab.id))}
+            >
+              <TrashIcon />
+            </button>
+          </div>
+        ))}
+        <button
+          type="button"
+          className="btn btn--ghost"
+          onClick={() =>
+            commit([
+              ...tabs,
+              {
+                id: makeWidgetId(),
+                label: t("miniapps.editor.tabs.new", {
+                  count: tabs.length + 1,
+                }),
+              },
+            ])
+          }
+        >
+          {t("miniapps.editor.tabs.add")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** Per-widget tab assignment. Empty means the widget is global (shown on
+ *  every Interface page); the runner keeps this behavior for old panels. */
+function TabAssignmentField({
+  tabs,
+  assignment,
+  onChange,
+}: {
+  tabs: MiniAppTab[];
+  assignment: string;
+  onChange: (tabId: string) => void;
+}): ReactElement | null {
+  const { t } = useTranslation();
+  if (tabs.length === 0) return null;
+  const options = [
+    { value: "", label: t("miniapps.editor.tabs.allTabs") },
+    ...tabs.map((tab) => ({ value: tab.id, label: tab.label })),
+  ];
+  return (
+    <div className="form-field">
+      <span className="form-field__label">
+        {t("miniapps.editor.tabs.assignment")}
+      </span>
+      <Dropdown
+        value={assignment}
+        options={options}
+        onChange={onChange}
+        ariaLabel={t("miniapps.editor.tabs.assignment")}
+        placeholder={t("miniapps.editor.tabs.allTabs")}
+      />
+    </div>
+  );
+}
+
 export function LayoutFields({
   layout,
   panelSize,

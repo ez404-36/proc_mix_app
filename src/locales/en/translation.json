@@ -775,6 +775,17 @@
         "height": "Height"
       },
       "panelSize": "Panel size",
+      "tabs": {
+        "title": "Interface tabs",
+        "label": "Tab label",
+        "new": "Tab {{count}}",
+        "add": "Add tab",
+        "delete": "Delete tab",
+        "moveUp": "Move tab up",
+        "moveDown": "Move tab down",
+        "assignment": "Tab",
+        "allTabs": "All tabs"
+      },
       "panelSizeWidth": "Width",
       "panelSizeHeight": "Height",
       "saved": "Mini-app saved.",
@@ -937,7 +948,7 @@
       },
       "systemInfo": {
         "name": "System Info",
-        "description": "Live dashboard: uptime, CPU and memory gauges with threshold alerting, a disk table, a process log, and a configurable system report"
+        "description": "Tabbed dashboard: CPU and memory status, gauges, trends and process logs, network gaps, and a disk table"
       }
     },
     "fromTemplate": "From template",

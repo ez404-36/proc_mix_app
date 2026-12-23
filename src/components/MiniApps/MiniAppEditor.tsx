@@ -60,7 +60,7 @@ import {
     SaveIcon,
     UndoIcon
 } from "../icons";
-import { GRID_SIZE, MIN_PANEL_HEIGHT, MIN_PANEL_WIDTH, MIN_WIDGET_W, PaletteCoversAllKinds, ResizeHandle, WIDGET_KINDS, blankDraft, clamp, clampLayoutToPanel, clampWidgetsToPanel, fingerprintDraft, isPristineWidget, makeWidget, makeWidgetAt, makeWidgetId, minWidgetHeightFor, snap } from "./MiniAppEditor/constants";
+import { GRID_SIZE, MIN_PANEL_HEIGHT, MIN_PANEL_WIDTH, MIN_WIDGET_W, PaletteCoversAllKinds, ResizeHandle, WIDGET_KINDS, blankDraft, clamp, clampLayoutToPanel, clampWidgetsToPanel, fingerprintDraft, isPristineWidget, makeWidget, makeWidgetAt, makeWidgetId, minWidgetHeightFor, resolveTabPanelSize, resolveWidgetTabLayout, snap } from "./MiniAppEditor/constants";
 import { previewLabel, widgetKindGlyph } from "./MiniAppEditor/forms";
 import { PropertiesPanel } from "./MiniAppEditor/properties";
 import { MiniAppMetaModal } from "./MiniAppMetaModal";
@@ -376,6 +376,41 @@ export function MiniAppEditor(): ReactElement | null {
   // The widget currently selected on the canvas (drives the properties panel).
   const [selectedWidgetId, setSelectedWidgetId] = useState<string | null>(null);
 
+  // Which Interface page the canvas is editing. As in the runner, widgets
+  // with no assignment are global and remain visible on every page.
+  const editorTabs = useMemo(() => draft.tabs ?? [], [draft.tabs]);
+  const [editorTabId, setEditorTabId] = useState<string | null>(null);
+  useEffect(() => {
+    setEditorTabId((current) =>
+      current !== null && editorTabs.some((tab) => tab.id === current)
+        ? current
+        : (editorTabs[0]?.id ?? null),
+    );
+  }, [editorTabs]);
+
+  const activeEditorTabId = editorTabId ?? editorTabs[0]?.id ?? null;
+  const canvasWidgets = useMemo(
+    () =>
+      editorTabs.length === 0
+        ? draft.widgets
+        : draft.widgets.filter(
+            (widget) =>
+              (draft.widgetTabs?.[widget.id] ?? "") === "" ||
+              draft.widgetTabs?.[widget.id] === activeEditorTabId,
+          ),
+    [activeEditorTabId, draft.widgetTabs, draft.widgets, editorTabs.length],
+  );
+  const activeEditorPanelSize = resolveTabPanelSize(
+    activeEditorTabId,
+    draft.tabPanelSizes,
+    draft.panelSize,
+  );
+  const resolveCanvasLayout = useCallback(
+    (widget: MiniAppWidget): WidgetLayout =>
+      resolveWidgetTabLayout(widget, activeEditorTabId, draft.tabLayouts),
+    [activeEditorTabId, draft.tabLayouts],
+  );
+
   // Validation issues are computed continuously but only DISPLAYED once the
   // user presses Save — mirroring `CommandForm`'s `showErrors`, so a fresh
   // draft is not covered in red before anything has been attempted.
@@ -456,6 +491,10 @@ export function MiniAppEditor(): ReactElement | null {
       description: draft.description,
       icon: draft.icon,
       widgets: draft.widgets,
+      tabs: draft.tabs,
+      widgetTabs: draft.widgetTabs,
+      tabLayouts: draft.tabLayouts,
+      tabPanelSizes: draft.tabPanelSizes,
       tags: draft.tags,
       categoryId: draft.categoryId,
       favorite: draft.favorite,
@@ -617,19 +656,37 @@ export function MiniAppEditor(): ReactElement | null {
   // The pointer drags push their own single snapshot at pointer-DOWN and pass
   // `trackHistory: false` for every intermediate move, so a whole drag is one
   // undo step rather than one per pixel.
-  const updateWidgetLayout = (
+  const updateWidgetLayout = useCallback((
     id: string,
     patch: Partial<WidgetLayout>,
     trackHistory = true,
   ): void => {
     if (trackHistory) pushHistory(`layout:${id}`);
+    if (activeEditorTabId !== null) {
+      setDraft((d) => {
+        const widget = d.widgets.find((w) => w.id === id);
+        if (widget === undefined) return d;
+        const current = resolveWidgetTabLayout(
+          widget,
+          activeEditorTabId,
+          d.tabLayouts,
+        );
+        const tabLayouts = { ...(d.tabLayouts ?? {}) };
+        tabLayouts[activeEditorTabId] = {
+          ...(tabLayouts[activeEditorTabId] ?? {}),
+          [id]: { ...current, ...patch },
+        };
+        return { ...d, tabLayouts };
+      });
+      return;
+    }
     setDraft((d) => ({
       ...d,
       widgets: d.widgets.map((w) =>
         w.id === id ? { ...w, layout: { ...w.layout, ...patch } } : w,
       ),
     }));
-  };
+  }, [activeEditorTabId, pushHistory]);
 
   // Deleting a widget throws away a whole configured action / status / mapping
   // block and there is no undo, so both delete affordances (the canvas `×` and
@@ -641,10 +698,23 @@ export function MiniAppEditor(): ReactElement | null {
       const widget = draft.widgets.find((w) => w.id === id);
       if (widget !== undefined && isPristineWidget(widget)) {
         pushHistory();
-        setDraft((d) => ({
-          ...d,
-          widgets: d.widgets.filter((w) => w.id !== id),
-        }));
+        setDraft((d) => {
+          const widgetTabs = { ...(d.widgetTabs ?? {}) };
+          delete widgetTabs[id];
+          const tabLayouts = { ...(d.tabLayouts ?? {}) };
+          for (const [tabId, layouts] of Object.entries(tabLayouts)) {
+            if (!(id in layouts)) continue;
+            const next = { ...layouts };
+            delete next[id];
+            tabLayouts[tabId] = next;
+          }
+          return {
+            ...d,
+            widgets: d.widgets.filter((w) => w.id !== id),
+            widgetTabs,
+            tabLayouts,
+          };
+        });
         setSelectedWidgetId((cur) => (cur === id ? null : cur));
         return;
       }
@@ -658,7 +728,23 @@ export function MiniAppEditor(): ReactElement | null {
     setPendingDeleteId(null);
     if (id === null) return;
     pushHistory();
-    setDraft((d) => ({ ...d, widgets: d.widgets.filter((w) => w.id !== id) }));
+    setDraft((d) => {
+      const widgetTabs = { ...(d.widgetTabs ?? {}) };
+      delete widgetTabs[id];
+      const tabLayouts = { ...(d.tabLayouts ?? {}) };
+      for (const [tabId, layouts] of Object.entries(tabLayouts)) {
+        if (!(id in layouts)) continue;
+        const next = { ...layouts };
+        delete next[id];
+        tabLayouts[tabId] = next;
+      }
+      return {
+        ...d,
+        widgets: d.widgets.filter((w) => w.id !== id),
+        widgetTabs,
+        tabLayouts,
+      };
+    });
     setSelectedWidgetId((cur) => (cur === id ? null : cur));
   };
 
@@ -679,12 +765,29 @@ export function MiniAppEditor(): ReactElement | null {
       ...base,
       layout: clampLayoutToPanel(
         base.layout,
-        draft.panelSize,
+        activeEditorPanelSize,
         minWidgetHeightFor(kind),
       ),
     };
     pushHistory();
-    setDraft((d) => ({ ...d, widgets: [...d.widgets, widget] }));
+    setDraft((d) => ({
+      ...d,
+      widgets: [...d.widgets, widget],
+      widgetTabs:
+        activeEditorTabId === null
+          ? d.widgetTabs
+          : { ...(d.widgetTabs ?? {}), [widget.id]: activeEditorTabId },
+      tabLayouts:
+        activeEditorTabId === null
+          ? d.tabLayouts
+          : {
+              ...(d.tabLayouts ?? {}),
+              [activeEditorTabId]: {
+                ...(d.tabLayouts?.[activeEditorTabId] ?? {}),
+                [widget.id]: widget.layout,
+              },
+            },
+    }));
     setSelectedWidgetId(widget.id);
   };
 
@@ -698,37 +801,67 @@ export function MiniAppEditor(): ReactElement | null {
   const duplicateSelectedWidget = useCallback((): void => {
     const source = draft.widgets.find((w) => w.id === selectedWidgetId);
     if (source === undefined) return;
-    const clone = duplicateWidget(source, draft.panelSize);
+    const clone = duplicateWidget(
+      { ...source, layout: resolveCanvasLayout(source) },
+      activeEditorPanelSize,
+    );
     pushHistory();
-    setDraft((d) => ({ ...d, widgets: [...d.widgets, clone] }));
+    setDraft((d) => ({
+      ...d,
+      widgets: [...d.widgets, clone],
+      widgetTabs:
+        activeEditorTabId === null
+          ? d.widgetTabs
+          : { ...(d.widgetTabs ?? {}), [clone.id]: activeEditorTabId },
+      tabLayouts:
+        activeEditorTabId === null
+          ? d.tabLayouts
+          : {
+              ...(d.tabLayouts ?? {}),
+              [activeEditorTabId]: {
+                ...(d.tabLayouts?.[activeEditorTabId] ?? {}),
+                [clone.id]: clone.layout,
+              },
+            },
+    }));
     setSelectedWidgetId(clone.id);
-  }, [draft.widgets, draft.panelSize, selectedWidgetId, pushHistory]);
+  }, [
+    activeEditorTabId,
+    activeEditorPanelSize,
+    resolveCanvasLayout,
+    draft.widgets,
+    selectedWidgetId,
+    pushHistory,
+  ]);
 
   // Arrow-key nudge for the selected widget: 1px, or one grid step with Shift.
   const nudgeSelectedWidget = useCallback(
     (dx: number, dy: number): void => {
       const widget = draft.widgets.find((w) => w.id === selectedWidgetId);
       if (widget === undefined) return;
+      const current = resolveCanvasLayout(widget);
       const next = clampLayoutToPanel(
         {
-          ...widget.layout,
-          x: widget.layout.x + dx,
-          y: widget.layout.y + dy,
+          ...current,
+          x: current.x + dx,
+          y: current.y + dy,
         },
-        draft.panelSize,
+        activeEditorPanelSize,
         minWidgetHeightFor(widget.kind),
       );
-      if (next.x === widget.layout.x && next.y === widget.layout.y) return;
+      if (next.x === current.x && next.y === current.y) return;
       // Coalesce a held arrow key into one undo entry per widget.
       pushHistory(`nudge:${widget.id}`);
-      setDraft((d) => ({
-        ...d,
-        widgets: d.widgets.map((w) =>
-          w.id === widget.id ? { ...w, layout: next } : w,
-        ),
-      }));
+      updateWidgetLayout(widget.id, next, false);
     },
-    [draft.widgets, draft.panelSize, selectedWidgetId, pushHistory],
+    [
+      activeEditorPanelSize,
+      resolveCanvasLayout,
+      draft.widgets,
+      selectedWidgetId,
+      updateWidgetLayout,
+      pushHistory,
+    ],
   );
 
   // ---------------------------------------------------------------
@@ -788,12 +921,29 @@ export function MiniAppEditor(): ReactElement | null {
       ...dropped,
       layout: clampLayoutToPanel(
         dropped.layout,
-        draft.panelSize,
+        activeEditorPanelSize,
         minWidgetHeightFor(payload.kind),
       ),
     };
     pushHistory();
-    setDraft((d) => ({ ...d, widgets: [...d.widgets, widget] }));
+    setDraft((d) => ({
+      ...d,
+      widgets: [...d.widgets, widget],
+      widgetTabs:
+        activeEditorTabId === null
+          ? d.widgetTabs
+          : { ...(d.widgetTabs ?? {}), [widget.id]: activeEditorTabId },
+      tabLayouts:
+        activeEditorTabId === null
+          ? d.tabLayouts
+          : {
+              ...(d.tabLayouts ?? {}),
+              [activeEditorTabId]: {
+                ...(d.tabLayouts?.[activeEditorTabId] ?? {}),
+                [widget.id]: widget.layout,
+              },
+            },
+    }));
     setSelectedWidgetId(widget.id);
   };
 
@@ -814,9 +964,9 @@ export function MiniAppEditor(): ReactElement | null {
     capturePointer(target, event.pointerId);
     const startX = event.clientX;
     const startY = event.clientY;
-    const orig = widget.layout;
-    const panelW = draft.panelSize.w;
-    const panelH = draft.panelSize.h;
+    const orig = resolveCanvasLayout(widget);
+    const panelW = activeEditorPanelSize.w;
+    const panelH = activeEditorPanelSize.h;
     // One snapshot for the WHOLE drag: taken here, before the first move, so
     // a single undo returns the widget to where the drag started.
     pushHistory();
@@ -858,8 +1008,8 @@ export function MiniAppEditor(): ReactElement | null {
     capturePointer(target, event.pointerId);
     const startX = event.clientX;
     const startY = event.clientY;
-    const origW = draft.panelSize.w;
-    const origH = draft.panelSize.h;
+    const origW = activeEditorPanelSize.w;
+    const origH = activeEditorPanelSize.h;
     // One snapshot for the whole panel resize (including the widget re-clamp
     // it triggers), so a single undo restores both.
     pushHistory();
@@ -875,11 +1025,35 @@ export function MiniAppEditor(): ReactElement | null {
       // widgets are stranded outside the border (and clipped in the runner,
       // which renders the panel at exactly `panelSize`).
       const panelSize: PanelSize = { w: clampedW, h: clampedH };
-      setDraft((d) => ({
-        ...d,
-        panelSize,
-        widgets: clampWidgetsToPanel(d.widgets, panelSize),
-      }));
+      setDraft((d) => {
+        const activeId = activeEditorTabId;
+        if (activeId === null) {
+          return {
+            ...d,
+            panelSize,
+            widgets: clampWidgetsToPanel(d.widgets, panelSize),
+          };
+        }
+        const currentLayouts = d.tabLayouts?.[activeId] ?? {};
+        const visible = d.widgets.filter(
+          (widget) =>
+            (d.widgetTabs?.[widget.id] ?? "") === "" ||
+            d.widgetTabs?.[widget.id] === activeId,
+        );
+        const nextLayouts = { ...currentLayouts };
+        for (const widget of visible) {
+          nextLayouts[widget.id] = clampLayoutToPanel(
+            resolveWidgetTabLayout(widget, activeId, d.tabLayouts),
+            panelSize,
+            minWidgetHeightFor(widget.kind),
+          );
+        }
+        return {
+          ...d,
+          tabPanelSizes: { ...(d.tabPanelSizes ?? {}), [activeId]: panelSize },
+          tabLayouts: { ...(d.tabLayouts ?? {}), [activeId]: nextLayouts },
+        };
+      });
     };
     const onUp = (upEvent: PointerEvent): void => {
       releasePointer(target, upEvent.pointerId);
@@ -915,8 +1089,8 @@ export function MiniAppEditor(): ReactElement | null {
     capturePointer(target, event.pointerId);
     const startX = event.clientX;
     const startY = event.clientY;
-    const orig = widget.layout;
-    const panel = draft.panelSize;
+    const orig = resolveCanvasLayout(widget);
+    const panel = activeEditorPanelSize;
     const minH = minWidgetHeightFor(widget.kind);
     // Which edges the dragged corner sits on. The handle's corner is the one
     // that moves; the opposite corner stays put.
@@ -1231,16 +1405,50 @@ export function MiniAppEditor(): ReactElement | null {
           onDragLeave={onCanvasDragLeave}
           onDragOver={onCanvasDragOver}
           onDrop={onCanvasDrop}
+          onClick={(event) => {
+            if (event.target === event.currentTarget) {
+              setSelectedWidgetId(null);
+            }
+          }}
         >
           {/* The bordered main panel: widgets live inside it, and the
               bottom-right handle resizes it. The dotted grid stays on the
               canvas container (outside the panel). */}
+          {editorTabs.length > 0 ? (
+            <div
+              className="ma-canvas-tabs"
+              role="tablist"
+              onClick={(event) => {
+                if (event.target === event.currentTarget) {
+                  setSelectedWidgetId(null);
+                }
+              }}
+            >
+              {editorTabs.map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={activeEditorTabId === tab.id}
+                  className={`ma-canvas-tab${
+                    activeEditorTabId === tab.id ? " is-active" : ""
+                  }`}
+                  onClick={() => {
+                    setEditorTabId(tab.id);
+                    setSelectedWidgetId(null);
+                  }}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          ) : null}
           <div
             ref={panelRef}
             className={`ma-canvas-panel${isDragActive ? " is-drop-target" : ""}`}
             style={{
-              width: draft.panelSize.w,
-              height: draft.panelSize.h,
+              width: activeEditorPanelSize.w,
+              height: activeEditorPanelSize.h,
             }}
             onClick={(event) => {
               if (event.target === event.currentTarget) {
@@ -1251,7 +1459,7 @@ export function MiniAppEditor(): ReactElement | null {
             {/* The "drag widgets here" affordance stays visible (dimmed) for
                 the duration of a drag even once the panel has widgets — it is
                 the only thing naming the legal drop target. */}
-            {draft.widgets.length === 0 || isDragActive ? (
+            {canvasWidgets.length === 0 || isDragActive ? (
               <p
                 className={`empty-state ma-canvas__empty${
                   draft.widgets.length > 0 ? " is-overlay" : ""
@@ -1260,7 +1468,8 @@ export function MiniAppEditor(): ReactElement | null {
                 {t("miniapps.editor.canvasEmpty")}
               </p>
             ) : null}
-            {draft.widgets.map((widget) => {
+            {canvasWidgets.map((widget) => {
+              const layout = resolveCanvasLayout(widget);
               const isSelected = widget.id === selectedWidgetId;
               const isInvalid = showErrors && hasWidgetIssue(issues, widget.id);
               return (
@@ -1270,10 +1479,10 @@ export function MiniAppEditor(): ReactElement | null {
                     isInvalid ? " is-invalid" : ""
                   }`}
                   style={{
-                    left: widget.layout.x,
-                    top: widget.layout.y,
-                    width: widget.layout.w,
-                    height: widget.layout.h,
+                    left: layout.x,
+                    top: layout.y,
+                    width: layout.w,
+                    height: layout.h,
                   }}
                   // Keyboard route into the inspector: without `tabIndex` +
                   // `onFocus` the ONLY way to select a widget is a pointer
@@ -1332,7 +1541,11 @@ export function MiniAppEditor(): ReactElement | null {
   {/* ---- Properties (right) ---- */}
         <PropertiesPanel
           draft={draft}
+          activePanelSize={activeEditorPanelSize}
           selectedWidget={selectedWidget}
+          selectedWidgetLayout={
+            selectedWidget === null ? null : resolveCanvasLayout(selectedWidget)
+          }
           commandOptions={commandOptions}
           issues={showErrors ? issues : EMPTY_ISSUES}
           onUpdateDraft={updateDraft}
@@ -1340,6 +1553,35 @@ export function MiniAppEditor(): ReactElement | null {
           onUpdateWidgetLayout={updateWidgetLayout}
           onRemoveWidget={requestRemoveWidget}
           onDuplicateWidget={duplicateSelectedWidget}
+          onUpdateActivePanelSize={(panelSize) => {
+            const activeId = activeEditorTabId;
+            if (activeId === null) {
+              updateDraft({
+                panelSize,
+                widgets: clampWidgetsToPanel(draft.widgets, panelSize),
+              });
+              return;
+            }
+            const currentLayouts = draft.tabLayouts?.[activeId] ?? {};
+            const nextLayouts = { ...currentLayouts };
+            for (const widget of canvasWidgets) {
+              nextLayouts[widget.id] = clampLayoutToPanel(
+                resolveWidgetTabLayout(widget, activeId, draft.tabLayouts),
+                panelSize,
+                minWidgetHeightFor(widget.kind),
+              );
+            }
+            updateDraft({
+              tabPanelSizes: {
+                ...(draft.tabPanelSizes ?? {}),
+                [activeId]: panelSize,
+              },
+              tabLayouts: {
+                ...(draft.tabLayouts ?? {}),
+                [activeId]: nextLayouts,
+              },
+            });
+          }}
         />
       </div>
 

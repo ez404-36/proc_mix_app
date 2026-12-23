@@ -74,6 +74,14 @@ export interface MiniAppTableRowAction {
   shell?: Shell;
 }
 
+// One named page of the mini-app's Interface tab. `id` is stable and is
+// referenced by `MiniApp.widgetTabs`; `label` is user-visible.
+export interface MiniAppTab {
+  id: string;
+  label: string;
+  icon?: string;
+}
+
 // Как вывести статус из результата команды.
 export type StatusMapping = {
   // Имя поля из outputSchema (по умолчанию returnValue).
@@ -396,6 +404,30 @@ export interface MiniApp {
   descriptionKey?: string;
   icon?: string;
   widgets: MiniAppWidget[];
+  /**
+   * Optional named pages inside the runner's Interface area. Absent/empty =
+   * the legacy single-page panel. Assignments live in `widgetTabs`, so the
+   * widget union itself stays storage-compatible and tab deletion never has
+   * to rewrite every widget variant.
+   */
+  tabs?: MiniAppTab[];
+  /**
+   * Widget id → tab id. A missing/unknown assignment means "show on every
+   * tab" (a global control), preserving panels authored before tabs existed.
+   */
+  widgetTabs?: Record<string, string>;
+  /**
+   * Independent widget geometry for a tab: `tabId -> widgetId -> layout`.
+   * A widget without an override falls back to its shared `layout`, which
+   * keeps legacy panels and freshly created tabs working before the author
+   * moves that widget.
+   */
+  tabLayouts?: Record<string, Record<string, WidgetLayout>>;
+  /**
+   * Independent panel size for a tab. A missing entry falls back to the
+   * mini-app's shared `panelSize`.
+   */
+  tabPanelSizes?: Record<string, PanelSize>;
   tags: string[];
   categoryId?: string;
   favorite: boolean;

@@ -1448,6 +1448,7 @@ mod wire_format_tests {
             description_key: None,
             icon: None,
             widgets: vec![],
+            tabs: None,
             tags: vec![],
             category_id: None,
             favorite: false,

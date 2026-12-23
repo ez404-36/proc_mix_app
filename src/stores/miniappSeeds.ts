@@ -1,4 +1,9 @@
-import type { MiniAppWidget, StatusMapping } from "../types";
+import type {
+  MiniAppWidget,
+  PanelSize,
+  StatusMapping,
+  WidgetLayout,
+} from "../types";
 import type { Platform } from "../types/platform";
 import type { NewMiniAppInput } from "./miniappStore";
 
@@ -356,6 +361,83 @@ const MEMORY_PERCENT_SCRIPTS: Record<Platform, SeedScript> = {
 };
 
 /**
+ * Threshold-aware memory status probe: the SAME `${threshold}` slider that
+ * guards CPU classifies RAM pressure too, so one deliberately chosen limit
+ * controls the whole dashboard. The raw echo stays exactly Normal/High (the
+ * same semantic contract as CPU); only the display labels are localized.
+ */
+const MEMORY_STATUS_SCRIPTS: Record<Platform, SeedScript> = {
+  linux: {
+    script:
+      "load=$(awk '/MemTotal/ {t=$2} /MemAvailable/ {a=$2} " +
+      'END {printf "%.0f", (t-a)*100/t}\' /proc/meminfo); ' +
+      '[ -z "$load" ] && load=0; ' +
+      'if [ "$load" -ge "${threshold}" ]; then echo High; else echo Normal; fi',
+    shell: "bash",
+  },
+  macos: {
+    script:
+      "load=$(vm_stat | awk '/page size/ {ps=$8} " +
+      "/Pages free/ {free=$3+0} /Pages active/ {act=$3+0} " +
+      "/Pages inactive/ {inact=$3+0} /Pages wired down/ {wired=$4+0} " +
+      "/Pages occupied by compressor/ {comp=$5+0} " +
+      "END {total=free+act+inact+wired+comp; " +
+      'printf "%.0f", (act+wired+comp)*100/total}\'); ' +
+      '[ -z "$load" ] && load=0; ' +
+      'if [ "$load" -ge "${threshold}" ]; then echo High; else echo Normal; fi',
+    shell: "zsh",
+  },
+  windows: {
+    script:
+      "$load = (Get-CimInstance Win32_OperatingSystem | ForEach-Object { " +
+      "(100 * ($_.TotalVisibleMemorySize - $_.FreePhysicalMemory) / " +
+      "$_.TotalVisibleMemorySize) }); " +
+      'if ([int]$load -ge ${threshold}) { "High" } else { "Normal" }',
+    shell: "powershell",
+  },
+};
+
+/**
+ * The RAM counterpart of the CPU process log: one timestamped line per poll
+ * for the process with the largest resident set, plus its RSS in GiB and PID.
+ * The same pause marker and native `pausesPollingOf` wiring used by the CPU
+ * and connectivity logs control this feed, so "Log recording" pauses all
+ * event-like output at once. All variants are read-only and exit 0.
+ */
+const MEMORY_LOG_SCRIPTS: Record<Platform, SeedScript> = {
+  linux: {
+    script:
+      "[ -e /tmp/procmix-systeminfo-log-pause ] && exit 0; " +
+      "set -- $(ps axo pid=,rss=,comm= --sort=-rss | head -n 1 | " +
+      "awk '{print $1, $2, $3}'); " +
+      'name=$(ps -p "$1" -o args= 2>/dev/null | awk \'{print $1}\' | awk -F/ \'{print $NF}\'); ' +
+      '[ -z "$name" ] && name="$3"; ' +
+      'rss=$(awk -v kib="$2" \'BEGIN {printf "%.1f", kib/1048576}\'); ' +
+      'echo "$(date +%H:%M:%S)  $rss GiB $name (PID $1)"',
+    shell: "bash",
+  },
+  macos: {
+    script:
+      "[ -e /tmp/procmix-systeminfo-log-pause ] && exit 0; " +
+      "set -- $(ps axo pid,rss,comm -m | tail -n +2 | head -n 1 | " +
+      "awk '{print $1, $2, $3}'); " +
+      'name=$(ps -p "$1" -o args= 2>/dev/null | awk \'{print $1}\' | awk -F/ \'{print $NF}\'); ' +
+      '[ -z "$name" ] && name="$3"; ' +
+      'rss=$(awk -v kib="$2" \'BEGIN {printf "%.1f", kib/1048576}\'); ' +
+      'echo "$(date +%H:%M:%S)  $rss GiB $name (PID $1)"',
+    shell: "zsh",
+  },
+  windows: {
+    script:
+      "if (Test-Path \"$env:TEMP\\procmix-systeminfo-log-pause\") { exit 0 }; " +
+      "$p = Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 1; " +
+      '"{0:HH:mm:ss}  {1:N1} GiB {2} (PID {3})" -f (Get-Date), ' +
+      "($p.WorkingSet64 / 1GB), $p.ProcessName, $p.Id",
+    shell: "powershell",
+  },
+};
+
+/**
  * Disk listing normalised to `mount|size|used|use%` lines with a `|`
  * delimiter, so ONE fixed column set renders the table on every platform
  * (raw `df` column counts differ per OS). Read-only pseudo-filesystems are
@@ -605,126 +687,18 @@ const LOG_PAUSE_SCRIPTS: Record<Platform, SeedScript> = {
 };
 
 /**
- * The system report generator, per platform AND per UI language (section
- * headers are translated; the DATA stays language-neutral by reading kernel
- * files / numeric fields, never localized tool output).
- *
- * Inputs (panel variables):
- *   - ${reportSections} — checklist values joined with ", " ("cpu, mem,
- *     disk"); empty (everything unchecked) = header only.
- *   - ${reportDetail}   — the select value: "full" adds depth PER SECTION
- *     (uptime in the header; load average for CPU; swap for memory; inode
- *     tables / filesystem types for disks); empty = brief.
- *   - ${reportPath}     — persisted path artifact; when set the report is
- *     ALSO written to that file (quoted, so spaces are safe).
- *
- * Every substituted reference is wrapped in quotes so an empty or spaced
- * value stays syntactically valid on all three shells.
- */
-const REPORT_SCRIPTS = (lang: SeedLanguage): Record<Platform, SeedScript> => {
-  const L = (en: string, ru: string): string =>
-    normalizeSeedLanguage(lang) === "ru" ? ru : en;
-  const hHost = L("Host", "Устройство");
-  const hOs = L("OS", "ОС");
-  const hUptime = L("Uptime", "Время работы");
-  const hCpu = L("CPU", "Процессор");
-  const hLoad = L("Load average", "Загрузка (1/5/15 мин)");
-  const hMem = L("Memory", "Память");
-  const hSwap = L("Swap", "Подкачка");
-  const hDisks = L("Disks", "Диски");
-  const hInodes = L("Inodes", "Inode");
-  const wCores = L("cores", "ядер");
-  const wTotal = L("total", "всего");
-  const wUsed = L("used", "занято");
-  const wFree = L("free", "свободно");
-  const dNone = L("none", "нет");
-  return {
-    linux: {
-      script:
-        'secs=$(printf \'%s\' "${reportSections}" | tr -d \' ,\'); ' +
-        'fmt="${reportDetail}"; [ -z "$fmt" ] && fmt=short; ' +
-        'out="' + hHost + ': $(hostname)"; ' +
-        'out="$out"$\'\\n\'"' + hOs + ': $(uname -srm)"; ' +
-        'if [ "$fmt" = full ]; then out="$out"$\'\\n\'"' + hUptime + ': $(uptime -p)"; fi; ' +
-        'case "$secs" in *cpu*) out="$out"$\'\\n\'"' + hCpu + ': $(grep -m1 \'model name\' /proc/cpuinfo | cut -d: -f2 | xargs) ($(nproc) ' + wCores + ')"; ' +
-        'if [ "$fmt" = full ]; then out="$out"$\'\\n\'"' + hLoad + ': $(cut -d\' \' -f1-3 /proc/loadavg)"; fi;; esac; ' +
-        'case "$secs" in *mem*) out="$out"$\'\\n\'"' + hMem + ': $(awk \'/MemTotal/ {t=$2} /MemAvailable/ {a=$2} END {printf "%.1f/%.1f GB", (t-a)/1048576, t/1048576}\' /proc/meminfo)"; ' +
-        'if [ "$fmt" = full ]; then out="$out"$\'\\n\'"' + hSwap + ': $(awk \'/SwapTotal/ {t=$2} /SwapFree/ {f=$2} END {if (t > 0) printf "%.1f/%.1f GB", f/1048576, t/1048576; else print "' + dNone + '"}\' /proc/meminfo)"; fi;; esac; ' +
-        'case "$secs" in *disk*) out="$out"$\'\\n\'"' + hDisks + ':"; ' +
-        'out="$out"$\'\\n\'"$(df -hP -x tmpfs -x devtmpfs -x squashfs -x efivarfs -x overlay)"; ' +
-        'if [ "$fmt" = full ]; then out="$out"$\'\\n\'"' + hInodes + ':"; ' +
-        'out="$out"$\'\\n\'"$(df -iP -x tmpfs -x devtmpfs -x squashfs -x efivarfs -x overlay)"; fi;; esac; ' +
-        'if [ -n "${reportPath}" ]; then printf \'%s\\n\' "$out" | ' +
-        'tee "${reportPath}" >/dev/null; else printf \'%s\\n\' "$out"; fi',
-      shell: "bash",
-    },
-    macos: {
-      script:
-        'secs=$(printf \'%s\' "${reportSections}" | tr -d \' ,\'); ' +
-        'fmt="${reportDetail}"; [ -z "$fmt" ] && fmt=short; ' +
-        'out="' + hHost + ': $(hostname)"; ' +
-        'out="$out"$\'\\n\'"' + hOs + ': $(sw_vers -productName) $(sw_vers -productVersion) ($(uname -m))"; ' +
-        'if [ "$fmt" = full ]; then out="$out"$\'\\n\'"' + hUptime + ': $(uptime)"; fi; ' +
-        'case "$secs" in *cpu*) out="$out"$\'\\n\'"' + hCpu + ': $(sysctl -n machdep.cpu.brand_string) ($(sysctl -n hw.ncpu) ' + wCores + ')"; ' +
-        'if [ "$fmt" = full ]; then out="$out"$\'\\n\'"' + hLoad + ': $(uptime | awk -F"load averages: " \'{print $2}\')"; fi;; esac; ' +
-        'case "$secs" in *mem*) out="$out"$\'\\n\'"' + hMem + ': $(vm_stat | awk \'/page size/ {ps=$8} /Pages free/ {free=$3+0} /Pages active/ {act=$3+0} /Pages inactive/ {inact=$3+0} /Pages wired down/ {wired=$4+0} /Pages occupied by compressor/ {comp=$5+0} END {total=free+act+inact+wired+comp; used=act+wired+comp; printf "%.1f/%.1f GB", used*ps/1073741824, total*ps/1073741824}\')"; ' +
-        'if [ "$fmt" = full ]; then out="$out"$\'\\n\'"' + hSwap + ': $(sysctl -n vm.swapusage)"; fi;; esac; ' +
-        'case "$secs" in *disk*) out="$out"$\'\\n\'"' + hDisks + ':"; ' +
-        'out="$out"$\'\\n\'"$(df -h | grep -v ^map)"; ' +
-        'if [ "$fmt" = full ]; then out="$out"$\'\\n\'"' + hInodes + ':"; ' +
-        'out="$out"$\'\\n\'"$(df -hi | grep -v ^map)"; fi;; esac; ' +
-        'if [ -n "${reportPath}" ]; then printf \'%s\\n\' "$out" | ' +
-        'tee "${reportPath}" >/dev/null; else printf \'%s\\n\' "$out"; fi',
-      shell: "zsh",
-    },
-    windows: {
-      script:
-        '$secs = ("${reportSections}" -replace \'[ ,]\', \'\'); ' +
-        '$fmt = "${reportDetail}"; if (-not $fmt) { $fmt = \'short\' }; ' +
-        '$os = Get-CimInstance Win32_OperatingSystem; ' +
-        '$lines = @("' + hHost + ': $env:COMPUTERNAME", "' + hOs + ': $($os.Caption)"); ' +
-        "if ($fmt -eq 'full') { $lines += (\"" + hUptime + ": \" + ((Get-Date) - $os.LastBootUpTime).ToString(\"hh\\:mm\\:ss\")) }; " +
-        "if ($secs.Contains('cpu')) { $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1; " +
-        '$lines += ("' + hCpu + ': " + $cpu.Name + " (" + $cpu.NumberOfCores + " ' + wCores + ')"); ' +
-        "if ($fmt -eq 'full') { $load = (Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average; " +
-        '$lines += ("' + hLoad + ': {0:N0}%" -f $load) } }; ' +
-        "if ($secs.Contains('mem')) { $lines += (\"" + hMem + ": \" + " +
-        '[math]::Round(($os.TotalVisibleMemorySize-$os.FreePhysicalMemory)/1MB,1) + " / " + ' +
-        '[math]::Round($os.TotalVisibleMemorySize/1MB,1) + " GB"); ' +
-        "if ($fmt -eq 'full') { $lines += (\"" + hSwap + ": \" + [math]::Round(($os.SizeStoredInPagingFiles-$os.FreeSpaceInPagingFiles)/1MB,1) + " +
-        '" / " + [math]::Round($os.SizeStoredInPagingFiles/1MB,1) + " GB") } }; ' +
-        "if ($secs.Contains('disk')) { $lines += \"" + hDisks + ':"; ' +
-        "$lines += (Get-CimInstance Win32_LogicalDisk -Filter \"DriveType=3\" | Where-Object { $_.Size -gt 0 } | ForEach-Object { " +
-        "if ($fmt -eq 'full') { \"{0} [{1}]  {2:N0} GB " + wTotal + ", {3:N0} GB " + wUsed + ", {4:N0} GB " + wFree + "\" -f $_.DeviceID, $_.FileSystem, ($_.Size/1GB), (($_.Size-$_.FreeSpace)/1GB), ($_.FreeSpace/1GB) } " +
-        "else { \"{0}  {1:N0} GB " + wTotal + ", {2:N0} GB " + wUsed + "\" -f $_.DeviceID, ($_.Size/1GB), (($_.Size-$_.FreeSpace)/1GB) } }) }; " +
-        '$out = $lines -join "`n"; ' +
-        'if ("${reportPath}") { $out | Out-File -FilePath "${reportPath}" ' +
-        "-Encoding utf8 } else { $out }",
-      shell: "powershell",
-    },
-  };
-};
-
-/**
- * Cross-platform demo mini-app and the widget system's reference panel: it
- * uses EVERY widget kind, each wired to something genuinely useful rather
- * than a decorative sample. The story in one sentence: live uptime, CPU and
- * memory gauges with a threshold-driven alert, a polled disk table, a
- * toggle-paused process log, and a system report you can shape with a
- * select + checklist and optionally save to a file artifact.
+ * Cross-platform dashboard seed: live uptime, CPU and memory indicators,
+ * a polled disk table, and toggle-paused process/connectivity logs.
  *
  * The couplings are the point (each one is a real feature, not a gimmick):
- *   - slider `${threshold}` → CPU-load status probe + notify rule + dynamic
- *     hint text (the status widget and the text widget both reference it);
- *   - toggle ↔ process log (the marker file the switch probes is the exact
- *     marker the log script honours — a status-backed toggle whose OFF state
- *     has a real effect);
- *   - select + checklist + artifact → the report button's script (sections,
- *     verbosity, optional output file).
- *
+ *   - slider `${threshold}` → CPU- and memory-load status probes, their
+ *     notify rules, and the dynamic hint text;
+ *   - toggle ↔ CPU / RAM / connectivity logs (the marker file the switch
+ *     probes is the exact marker every log script honours — a status-backed
+ *     toggle whose OFF state has a real effect);
  * Every script is read-only (the only writes are the pause marker in the
- * platform's temp dir and, on an explicit user-chosen path, the report
- * file), needs no elevation, and always exits 0 with meaningful output.
+ * platform's temp dir), needs no elevation, and always exits 0 with
+ * meaningful output.
  */
 function buildSystemInfoSeed(
   platform: Platform,
@@ -742,19 +716,20 @@ function buildSystemInfoSeed(
   const cpuLoad = CPU_LOAD_SCRIPTS[platform];
   const cpuStatus = CPU_STATUS_SCRIPTS[platform];
   const memPercent = MEMORY_PERCENT_SCRIPTS[platform];
+  const memStatus = MEMORY_STATUS_SCRIPTS[platform];
   const diskTable = DISK_TABLE_SCRIPTS[platform];
   const processLog = PROCESS_LOG_SCRIPTS(lang)[platform];
+  const memoryLog = MEMORY_LOG_SCRIPTS[platform];
   const netGapLog = netGapLogScripts(lang);
   const logStatus = LOG_TOGGLE_STATUS_SCRIPTS[platform];
   const logResume = LOG_RESUME_SCRIPTS[platform];
   const logPause = LOG_PAUSE_SCRIPTS[platform];
-  const report = REPORT_SCRIPTS(lang)[platform];
   // The readings-log widget is constructed FIRST so the toggle below can
   // wire `pausesPollingOf` to its concrete id.
   const netGapLogWidget: MiniAppWidget = {
     id: makeWidgetId(),
     kind: "log-viewer",
-    layout: { x: 16, y: 768, w: 368, h: 120 },
+    layout: { x: 16, y: 656, w: 368, h: 120 },
     label: L("Connection gaps", "Разрывы связи"),
     // Event log for internet outages: a line per GAP (timestamp + running
     // counter) and a line when the connection is RESTORED (with the
@@ -789,13 +764,30 @@ function buildSystemInfoSeed(
     maxLines: 120,
     autoScroll: true,
   };
+  const memoryLogWidget: MiniAppWidget = {
+    id: makeWidgetId(),
+    kind: "log-viewer",
+    layout: { x: 16, y: 536, w: 368, h: 120 },
+    label: L("Top process by memory", "Топ-процесс по памяти"),
+    // One line per poll for the largest resident process. The same pause
+    // marker and native toggle wiring govern it, the CPU process log, and
+    // the connectivity log, so one switch controls all event-like feeds.
+    source: {
+      kind: "inline",
+      script: memoryLog.script,
+      shell: memoryLog.shell,
+    },
+    intervalMs: 30000,
+    maxLines: 120,
+    autoScroll: true,
+  };
   const widgets: MiniAppWidget[] = [
     // ── Live indicators (row 1-3): uptime, threshold-aware load status,
     // CPU/memory gauges, and the CPU trend. ──
     {
       id: makeWidgetId(),
       kind: "status",
-      layout: { x: 16, y: 16, w: 176, h: 48 },
+      layout: { x: 16, y: 16, w: 112, h: 48 },
       label: L("Uptime", "Время работы"),
       source: { kind: "inline", script: uptime.script, shell: uptime.shell },
       intervalMs: 60000,
@@ -808,7 +800,7 @@ function buildSystemInfoSeed(
       // the mapping colours the badge and the notify rule turns the
       // Normal→High TRANSITION into a system notification (W5).
       kind: "status",
-      layout: { x: 200, y: 16, w: 184, h: 48 },
+      layout: { x: 136, y: 16, w: 128, h: 48 },
       label: L("CPU load", "Загрузка CPU"),
       source: {
         kind: "inline",
@@ -837,6 +829,43 @@ function buildSystemInfoSeed(
         body: L(
           "CPU load is at or above ${threshold}%",
           "Загрузка CPU достигла порога ${threshold}%",
+        ),
+      },
+    },
+    {
+      id: makeWidgetId(),
+      // The RAM counterpart gets the same threshold-aware status +
+      // notification contract; `${threshold}` remains a dashboard-wide limit.
+      kind: "status",
+      layout: { x: 272, y: 16, w: 112, h: 48 },
+      label: L("Memory load", "Загрузка RAM"),
+      source: {
+        kind: "inline",
+        script: memStatus.script,
+        shell: memStatus.shell,
+      },
+      intervalMs: 10000,
+      mapping: {
+        mode: "mapped",
+        rules: [
+          {
+            match: "Normal",
+            label: L("Normal", "Норма"),
+            color: "var(--color-success)",
+          },
+          {
+            match: "High",
+            label: L("High load", "Высокая"),
+            color: "var(--color-danger)",
+          },
+        ],
+      },
+      notify: {
+        rules: [{ match: "High" }],
+        title: L("High memory load", "Высокая загрузка RAM"),
+        body: L(
+          "Memory load is at or above ${threshold}%",
+          "Загрузка RAM достигла порога ${threshold}%",
         ),
       },
     },
@@ -892,7 +921,7 @@ function buildSystemInfoSeed(
     {
       id: makeWidgetId(),
       kind: "sparkline",
-      layout: { x: 16, y: 144, w: 368, h: 64 },
+      layout: { x: 16, y: 144, w: 176, h: 64 },
       label: L("CPU load trend", "Тренд загрузки CPU"),
       // Same probe as the CPU gauge; 60 samples @ 5s ≈ a 5-minute trend.
       source: {
@@ -909,9 +938,32 @@ function buildSystemInfoSeed(
         ],
       },
       historyDepth: 60,
-      // 20 of the 60 stored samples fit on screen (≈100 seconds); the rest
-      // of the 5-minute trend is reachable via the chart's horizontal scroll.
-      visibleBars: 20,
+      // 10 of the 60 stored samples fit in the half-width chart; the rest
+      // of the 5-minute trend is reachable via horizontal scroll.
+      visibleBars: 10,
+      unit: "%",
+    },
+    {
+      id: makeWidgetId(),
+      kind: "sparkline",
+      layout: { x: 200, y: 144, w: 184, h: 64 },
+      label: L("Memory used trend", "Тренд занятой памяти"),
+      // Same probe as the memory gauge; 60 samples @ 5s ≈ a 5-minute trend.
+      source: {
+        kind: "inline",
+        script: memPercent.script,
+        shell: memPercent.shell,
+      },
+      intervalMs: 5000,
+      mapping: {
+        mode: "numeric",
+        numericThresholds: [
+          { from: 92, color: "var(--color-danger)" },
+          { from: 80, color: "var(--app-color-edit)" },
+        ],
+      },
+      historyDepth: 60,
+      visibleBars: 10,
       unit: "%",
     },
 
@@ -922,8 +974,8 @@ function buildSystemInfoSeed(
       kind: "slider",
       layout: { x: 16, y: 216, w: 176, h: 48 },
       label: L("Alert threshold", "Порог оповещения"),
-      // Self-storing variable `${threshold}`: drives the CPU-load status
-      // probe, its notify rule, and the dynamic hint text. The explicit
+      // Self-storing variable `${threshold}`: drives the CPU- and memory-load
+      // status probes, their notify rules, and the dynamic hint text. The explicit
       // `defaultValue` is the initial position and `${threshold}` value —
       // which decouples it from `max` (the range now spans 5..90 and the
       // default stays 80 regardless).
@@ -980,20 +1032,25 @@ function buildSystemInfoSeed(
       delimiter: "|",
     },
     processLogWidget,
+    memoryLogWidget,
     netGapLogWidget,
 
     // ── Log control row: the status-backed recording toggle + docs link. ──
     {
       id: makeWidgetId(),
       kind: "toggle",
-      layout: { x: 16, y: 536, w: 368, h: 56 },
+      layout: { x: 16, y: 784, w: 368, h: 56 },
       label: L("Log recording", "Запись лога"),
       // Status-backed toggle (the openvpn3 seed's pattern): the switch
       // position is DERIVED from the marker-file probe, so a click can never
       // run the wrong action. ON = recording (no marker), OFF = paused.
       // `pausesPollingOf` is the NATIVE half of the pause: while OFF, the
       // runner skips the readings-log probe entirely (frozen last value).
-      pausesPollingOf: [processLogWidget.id, netGapLogWidget.id],
+      pausesPollingOf: [
+        processLogWidget.id,
+        memoryLogWidget.id,
+        netGapLogWidget.id,
+      ],
       onAction: {
         kind: "inline",
         name: L("Resume log", "Возобновить лог"),
@@ -1032,83 +1089,190 @@ function buildSystemInfoSeed(
       },
     },
 
-    // ── Report row: detail select + section checklist + output-file
-    // artifact, all consumed by the report button's script. ──
-    {
-      id: makeWidgetId(),
-      kind: "select",
-      layout: { x: 16, y: 600, w: 176, h: 48 },
-      label: L("Report detail", "Детальность отчёта"),
-      // Drives the report script via `${reportDetail}`; the unset state
-      // (the panel default) means "brief".
-      name: "reportDetail",
-      defaultValue: "short",
-      options: [
-        { value: "short", label: L("Brief", "Кратко") },
-        { value: "full", label: L("Detailed", "Подробно") },
-      ],
-    },
-    {
-      id: makeWidgetId(),
-      kind: "checklist",
-      layout: { x: 200, y: 600, w: 184, h: 96 },
-      label: L("Report sections", "Разделы отчёта"),
-      // `${reportSections}` feeds the report script; no rows checked (the
-      // default below pre-checks all three sections, so the panel ships
-      // with a full report; explicitly unchecking everything (empty value)
-      // honestly means "header only".
-      name: "reportSections",
-      defaultValue: "cpu, mem, disk",
-      options: [
-        { value: "cpu", label: L("CPU", "Процессор") },
-        { value: "mem", label: L("Memory", "Память") },
-        { value: "disk", label: L("Disks", "Диски") },
-      ],
-    },
-    {
-      id: makeWidgetId(),
-      kind: "artifact",
-      layout: { x: 16, y: 704, w: 176, h: 56 },
-      name: "reportPath",
-      label: L("Report file", "Файл отчёта"),
-      // Empty default: the report only prints until the user picks a file
-      // with Browse. A path (never a secret) is safe to persist.
-      value: "",
-      variant: "path",
-      persist: true,
-    },
-    {
-      id: makeWidgetId(),
-      kind: "button",
-      layout: { x: 200, y: 704, w: 184, h: 56 },
-      label: L("System report", "Отчёт о системе"),
-      // Builds the report from the checked sections + detail level and,
-      // when `${reportPath}` is set, also saves it to that file.
-      action: {
-        kind: "inline",
-        name: L("System report", "Отчёт о системе"),
-        script: report.script,
-        shell: report.shell,
-      },
-    },
   ];
+
+  // Demonstrate Interface pages with the reference dashboard: CPU, RAM,
+  // network connectivity, and disks. Each page has its own compact geometry
+  // instead of inheriting the old stacked global layout.
+  const cpuTabId = makeWidgetId();
+  const ramTabId = makeWidgetId();
+  const networkTabId = makeWidgetId();
+  const diskTabId = makeWidgetId();
+  const widgetTabs: Record<string, string> = {};
+  const assignTab = (labels: string[], tabId: string): void => {
+    const wanted = new Set(labels);
+    for (const widget of widgets) {
+      if (wanted.has(widget.label)) widgetTabs[widget.id] = tabId;
+    }
+  };
+  assignTab(
+    [
+      L("Uptime", "Время работы"),
+      L("CPU load", "Загрузка CPU"),
+      L("CPU load trend", "Тренд загрузки CPU"),
+      L("Top process log", "Топ-процесс по CPU"),
+      L("Alert threshold", "Порог оповещения"),
+      "Threshold hint",
+    ],
+    cpuTabId,
+  );
+  assignTab(
+    [
+      L("Memory load", "Загрузка RAM"),
+      L("Memory used", "Занято памяти"),
+      L("Memory used trend", "Тренд занятой памяти"),
+      L("Top process by memory", "Топ-процесс по памяти"),
+    ],
+    ramTabId,
+  );
+  assignTab(
+    [
+      L("Connection gaps", "Разрывы связи"),
+      L("Log recording", "Запись лога"),
+    ],
+    networkTabId,
+  );
+  assignTab(
+    [
+      L("Disks", "Диски"),
+    ],
+    diskTabId,
+  );
+
+  // Per-page geometry keeps each tab compact: the original widget layouts
+  // were authored for one long scrolling page and would otherwise leave the
+  // filtered page full of gaps.
+  const tabLayouts: Record<string, Record<string, WidgetLayout>> = {};
+  const tabPanelSizes: Record<string, PanelSize> = {};
+  const assignLayouts = (
+    tabId: string,
+    specs: Array<{
+      label: string;
+      kind?: MiniAppWidget["kind"];
+      layout: WidgetLayout;
+    }>,
+    panelSize: PanelSize,
+  ): void => {
+    for (const spec of specs) {
+      const widget = widgets.find(
+        (item) =>
+          item.label === spec.label &&
+          (spec.kind === undefined || item.kind === spec.kind),
+      );
+      if (widget !== undefined) {
+        (tabLayouts[tabId] ??= {})[widget.id] = spec.layout;
+      }
+    }
+    tabPanelSizes[tabId] = panelSize;
+  };
+  assignLayouts(
+    cpuTabId,
+    [
+      {
+        label: L("Uptime", "Время работы"),
+        layout: { x: 16, y: 16, w: 112, h: 48 },
+      },
+      {
+        label: L("CPU load", "Загрузка CPU"),
+        kind: "status",
+        layout: { x: 136, y: 16, w: 128, h: 48 },
+      },
+      {
+        label: L("CPU load", "Загрузка CPU"),
+        kind: "gauge",
+        layout: { x: 16, y: 72, w: 176, h: 64 },
+      },
+      {
+        label: L("CPU load trend", "Тренд загрузки CPU"),
+        layout: { x: 200, y: 72, w: 184, h: 64 },
+      },
+      {
+        label: L("Alert threshold", "Порог оповещения"),
+        layout: { x: 16, y: 144, w: 176, h: 48 },
+      },
+      {
+        label: "Threshold hint",
+        layout: { x: 200, y: 144, w: 184, h: 48 },
+      },
+      {
+        label: L("Top process log", "Топ-процесс по CPU"),
+        layout: { x: 16, y: 200, w: 368, h: 120 },
+      },
+    ],
+    { w: 400, h: 336 },
+  );
+  assignLayouts(
+    ramTabId,
+    [
+      {
+        label: L("Memory load", "Загрузка RAM"),
+        layout: { x: 16, y: 16, w: 112, h: 48 },
+      },
+      {
+        label: L("Memory used", "Занято памяти"),
+        layout: { x: 136, y: 16, w: 128, h: 64 },
+      },
+      {
+        label: L("Memory used trend", "Тренд занятой памяти"),
+        layout: { x: 16, y: 88, w: 368, h: 64 },
+      },
+      {
+        label: L("Top process by memory", "Топ-процесс по памяти"),
+        layout: { x: 16, y: 152, w: 368, h: 120 },
+      },
+    ],
+    { w: 400, h: 288 },
+  );
+  assignLayouts(
+    networkTabId,
+    [
+      {
+        label: L("Connection gaps", "Разрывы связи"),
+        layout: { x: 16, y: 16, w: 368, h: 120 },
+      },
+      {
+        label: L("Log recording", "Запись лога"),
+        layout: { x: 16, y: 144, w: 368, h: 56 },
+      },
+    ],
+    { w: 400, h: 216 },
+  );
+  assignLayouts(
+    diskTabId,
+    [
+      {
+        label: L("Disks", "Диски"),
+        layout: { x: 16, y: 16, w: 368, h: 128 },
+      },
+    ],
+    { w: 400, h: 160 },
+  );
 
   return {
     name: "System Info",
     nameKey: "miniapps.seeds.systemInfo.name",
     description:
-      "Live dashboard: uptime, CPU and memory gauges with alerting, a disk " +
-      "table, a process log, and a configurable system report",
+      "Tabbed dashboard: CPU and memory status, gauges, trends and process " +
+      "logs, network gaps, and a disk table",
     descriptionKey: "miniapps.seeds.systemInfo.description",
     icon: "🖥️",
     widgets,
+    tabs: [
+      { id: cpuTabId, label: L("CPU", "CPU") },
+      { id: ramTabId, label: "RAM" },
+      { id: networkTabId, label: L("Network", "Сеть") },
+      { id: diskTabId, label: L("Disks", "Диски") },
+    ],
+    widgetTabs,
+    tabLayouts,
+    tabPanelSizes,
     tags: ["system", "seed"],
     favorite: false,
     // No `os` restriction — every platform gets a working variant.
     // Panel layout: 400 wide fits the default runner window's content area
-    // (480 minus padding); the connectivity log row ends at y=768+120=888,
-    // so 904 keeps the same ~16px bottom margin.
-    panelSize: { w: 400, h: 904 },
+    // (480 minus padding). This shared size is only the fallback for a
+    // legacy/no-tabs render; every shipped tab carries its compact size.
+    panelSize: { w: 400, h: 856 },
   };
 }
 

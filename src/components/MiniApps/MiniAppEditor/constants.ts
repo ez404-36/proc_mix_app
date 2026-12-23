@@ -275,6 +275,10 @@ export function fingerprintDraft(draft: MiniApp): string {
     description: draft.description ?? null,
     icon: draft.icon ?? null,
     widgets: draft.widgets,
+    tabs: draft.tabs ?? null,
+    widgetTabs: draft.widgetTabs ?? null,
+    tabLayouts: draft.tabLayouts ?? null,
+    tabPanelSizes: draft.tabPanelSizes ?? null,
     tags: draft.tags,
     categoryId: draft.categoryId ?? null,
     favorite: draft.favorite,
@@ -319,6 +323,25 @@ export function clampWidgetsToPanel(
     return { ...widget, layout };
   });
   return changed ? next : (widgets as MiniAppWidget[]);
+}
+
+/** Resolve a widget's geometry for `tabId`, falling back to its shared
+ *  layout. This is the single rule used by both the editor canvas and runner. */
+export function resolveWidgetTabLayout(
+  widget: MiniAppWidget,
+  tabId: string | null,
+  tabLayouts: MiniApp["tabLayouts"],
+): WidgetLayout {
+  return (tabId === null ? undefined : tabLayouts?.[tabId]?.[widget.id]) ?? widget.layout;
+}
+
+/** Resolve a page's panel size, falling back to the shared panel. */
+export function resolveTabPanelSize(
+  tabId: string | null,
+  tabPanelSizes: MiniApp["tabPanelSizes"],
+  fallback: PanelSize,
+): PanelSize {
+  return (tabId === null ? undefined : tabPanelSizes?.[tabId]) ?? fallback;
 }
 export interface LogViewerFormProps {
   section: WidgetFormSection;

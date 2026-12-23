@@ -94,6 +94,17 @@ const isWidgetVariant = makeEnumGuard<"fill" | "outline">([
   "outline",
 ]);
 
+/** Guard for a persisted Interface tab: an id and non-empty label are the
+ *  minimum useful shape; malformed entries are dropped at the IPC boundary. */
+function isMiniAppTab(value: MiniAppTabRecord): boolean {
+  return (
+    typeof value.id === "string" &&
+    value.id.trim() !== "" &&
+    typeof value.label === "string" &&
+    value.label.trim() !== ""
+  );
+}
+
 /** Default panel size for a mini-app that carries no `panelSize` on the wire
  *  (legacy rows, or a payload built before the column existed). Mirrors the
  *  Rust `default_panel_size` so both sides agree on the compact-control-panel
@@ -373,6 +384,7 @@ export interface MiniAppRecord {
   descriptionKey?: string | null;
   icon?: string | null;
   widgets?: MiniAppWidgetRecord[];
+  tabs?: MiniAppTabsRecord | null;
   tags: string[];
   categoryId?: string | null;
   favorite: boolean;
@@ -382,6 +394,21 @@ export interface MiniAppRecord {
   runCount: number;
   os?: string[] | null;
   panelSize?: PanelSizeRecord;
+}
+
+/** Wire format matching the Rust `MiniAppTabRecord`. */
+export interface MiniAppTabRecord {
+  id: string;
+  label: string;
+  icon?: string | null;
+}
+
+/** Wire format matching the Rust `MiniAppTabsRecord`. */
+export interface MiniAppTabsRecord {
+  tabs?: MiniAppTabRecord[] | null;
+  widgetTabs?: Record<string, string> | null;
+  tabLayouts?: Record<string, Record<string, WidgetLayout>> | null;
+  tabPanelSizes?: Record<string, PanelSizeRecord> | null;
 }
 
 /**
@@ -1185,6 +1212,49 @@ function normalizePanelSize(value: PanelSizeRecord | undefined): PanelSize {
 }
 
 /**
+ * Coerce persisted per-tab geometry at the IPC boundary. Entries with no
+ * finite layout values are dropped rather than allowing a corrupt record to
+ * paint a widget at NaN; unknown widget ids are harmless and are pruned by
+ * the editor when the owning widget is removed.
+ */
+function normalizeTabLayouts(
+  value: MiniAppTabsRecord["tabLayouts"],
+): MiniApp["tabLayouts"] {
+  if (!value) return undefined;
+  const next: NonNullable<MiniApp["tabLayouts"]> = {};
+  let count = 0;
+  for (const [tabId, layouts] of Object.entries(value)) {
+    if (tabId === "" || !layouts) continue;
+    const tabLayouts: Record<string, WidgetLayout> = {};
+    for (const [widgetId, layout] of Object.entries(layouts)) {
+      if (widgetId === "" || !layout) continue;
+      tabLayouts[widgetId] = {
+        x: finiteOr(layout.x, 0),
+        y: finiteOr(layout.y, 0),
+        w: finiteOr(layout.w, 160),
+        h: finiteOr(layout.h, 48),
+      };
+      count += 1;
+    }
+    if (Object.keys(tabLayouts).length > 0) next[tabId] = tabLayouts;
+  }
+  return count > 0 ? next : undefined;
+}
+
+/** Coerce per-tab panel sizes, falling back to the shared panel on bad data. */
+function normalizeTabPanelSizes(
+  value: MiniAppTabsRecord["tabPanelSizes"],
+): MiniApp["tabPanelSizes"] {
+  if (!value) return undefined;
+  const next: NonNullable<MiniApp["tabPanelSizes"]> = {};
+  for (const [tabId, size] of Object.entries(value)) {
+    if (tabId === "" || !size) continue;
+    next[tabId] = normalizePanelSize(size);
+  }
+  return Object.keys(next).length > 0 ? next : undefined;
+}
+
+/**
  * Convert a UI `MiniApp` into the wire-format record sent to Rust.
  * `undefined` fields collapse to `null` so the JSON payload always carries
  * an explicit value for every column.
@@ -1198,6 +1268,18 @@ export function miniappToRecord(ma: MiniApp): MiniAppRecord {
     descriptionKey: undefToNull(ma.descriptionKey),
     icon: undefToNull(ma.icon),
     widgets: ma.widgets.map(widgetToRecord),
+    tabs:
+      (ma.tabs?.length ?? 0) > 0 ||
+      ma.widgetTabs !== undefined ||
+      ma.tabLayouts !== undefined ||
+      ma.tabPanelSizes !== undefined
+        ? {
+            tabs: ma.tabs ?? [],
+            widgetTabs: ma.widgetTabs ?? {},
+            tabLayouts: ma.tabLayouts ?? {},
+            tabPanelSizes: ma.tabPanelSizes ?? {},
+          }
+        : undefined,
     tags: ma.tags,
     categoryId: undefToNull(ma.categoryId),
     favorite: ma.favorite,
@@ -1225,6 +1307,23 @@ export function recordToMiniApp(r: MiniAppRecord): MiniApp {
     descriptionKey: nullToUndef(r.descriptionKey),
     icon: nullToUndef(r.icon),
     widgets: (r.widgets ?? []).map(recordToWidget),
+    tabs: r.tabs?.tabs?.length
+      ? r.tabs.tabs.filter(isMiniAppTab).map((tab) => ({
+          id: tab.id,
+          label: tab.label,
+          icon: nullToUndef(tab.icon),
+        }))
+      : undefined,
+    widgetTabs:
+      r.tabs?.tabs?.length && r.tabs.widgetTabs
+        ? Object.fromEntries(
+            Object.entries(r.tabs.widgetTabs).filter(([id, tabId]) =>
+              r.tabs?.tabs?.some((tab) => tab.id === tabId && id !== ""),
+            ),
+          )
+        : undefined,
+    tabLayouts: normalizeTabLayouts(r.tabs?.tabLayouts),
+    tabPanelSizes: normalizeTabPanelSizes(r.tabs?.tabPanelSizes),
     tags: r.tags,
     categoryId: nullToUndef(r.categoryId),
     favorite: r.favorite,

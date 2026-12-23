@@ -316,6 +316,12 @@ async fn ensure_miniapps_columns(pool: &SqlitePool) -> Result<(), String> {
             "ALTER TABLE miniapps ADD COLUMN panel_size_json TEXT NOT NULL DEFAULT '{\"w\":400.0,\"h\":320.0}'",
         ),
         (
+            // JSON-encoded optional Interface tabs and widget→tab
+            // assignments. Nullable — panels before tabs back-fill to NULL.
+            "tabs_json",
+            "ALTER TABLE miniapps ADD COLUMN tabs_json TEXT",
+        ),
+        (
             // i18next key for the display name of a built-in seed mini-app
             // (mirrors `commands.name_key`). Nullable — user-created
             // mini-apps never set it, so existing rows back-fill to NULL.

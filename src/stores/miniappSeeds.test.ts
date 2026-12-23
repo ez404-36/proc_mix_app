@@ -97,24 +97,35 @@ describe("buildMiniAppSeedsForPlatform", () => {
     ).toBe(false);
   });
 
-  it("covers ≥90% of widget kinds in the System Info reference panel", () => {
-    // The "link" kind was deliberately REMOVED from the panel at the
-    // user's request (the GitHub URL duplicated an external entry point);
-    // every other kind stays exercised. 12/13 = 92.3% ≥ the 90% bar the
-    // panel's coverage contract guarantees.
-    const EXCLUDED: ReadonlySet<string> = new Set(["link"]);
-    const required = WIDGET_KINDS.filter((k) => !EXCLUDED.has(k));
+  it("keeps the focused System Info widget set", () => {
+    // The panel is a focused monitoring dashboard, not a widget-kind
+    // showcase: report generation was removed at the user's request, which
+    // also removed the button/artifact/select/checklist UI block. The link
+    // kind had already been removed earlier.
+    const expected = new Set([
+      "status",
+      "text",
+      "slider",
+      "gauge",
+      "sparkline",
+      "table",
+      "log-viewer",
+      "toggle",
+    ]);
+    const excluded = WIDGET_KINDS.filter((kind) => !expected.has(kind));
     for (const platform of PLATFORMS) {
       const systemInfo = buildMiniAppSeedsForPlatform(platform).find(
         (s) => s.nameKey === "miniapps.seeds.systemInfo.name",
       );
       const kinds = new Set(systemInfo?.widgets.map((w) => w.kind) ?? []);
-      for (const kind of required) {
+      for (const kind of expected) {
         expect(kinds, `kind "${kind}" missing on ${platform}`).toContain(kind);
       }
-      expect(kinds.has("link")).toBe(false);
-      // The coverage contract: at least 90% of ALL widget kinds.
-      expect(kinds.size / WIDGET_KINDS.length).toBeGreaterThanOrEqual(0.9);
+      for (const kind of excluded) {
+        expect(kinds.has(kind), `kind "${kind}" unexpectedly present`).toBe(
+          false,
+        );
+      }
     }
   });
 
@@ -241,15 +252,6 @@ describe("System Info layout audit", () => {
           ).toBe(true);
         }
       }
-      // The report button consumes all three report variables.
-      const button = ws.find(
-        (w): w is Extract<MiniAppWidget, { kind: "button" }> => w.kind === "button",
-      )!;
-      expect(button.action.kind).toBe("inline");
-      const script = button.action.kind === "inline" ? button.action.script : "";
-      for (const v of ["reportSections", "reportDetail", "reportPath"]) {
-        expect(script).toContain(`\${${v}}`);
-      }
     });
   }
 });
@@ -269,14 +271,17 @@ describe("buildMiniAppSeedsForPlatform — ru localization", () => {
     expect(labels).toContain("Загрузка CPU");
     expect(labels).toContain("Занято памяти");
     expect(labels).toContain("Тренд загрузки CPU");
+    expect(labels).toContain("Загрузка RAM");
+    expect(labels).toContain("Тренд занятой памяти");
     expect(labels).toContain("Порог оповещения");
     expect(labels).toContain("Диски");
     expect(labels).toContain("Топ-процесс по CPU");
+    expect(labels).toContain("Топ-процесс по памяти");
     expect(labels).toContain("Запись лога");
-    expect(labels).toContain("Детальность отчёта");
-    expect(labels).toContain("Разделы отчёта");
-    expect(labels).toContain("Файл отчёта");
-    expect(labels).toContain("Отчёт о системе");
+    expect(labels).not.toContain("Детальность отчёта");
+    expect(labels).not.toContain("Разделы отчёта");
+    expect(labels).not.toContain("Файл отчёта");
+    expect(labels).not.toContain("Отчёт о системе");
     // Dynamic hint text keeps the ${threshold} reference.
     const text = ws.find((w): w is Extract<MiniAppWidget, { kind: "text" }> => w.kind === "text")!;
     expect(text.content).toBe("Уведомление при загрузке ≥ ${threshold}%");
@@ -298,27 +303,36 @@ describe("buildMiniAppSeedsForPlatform — ru localization", () => {
 
   it("keeps SEMANTIC tokens language-neutral (values, matches, onValue, names)", () => {
     const ws = ru().widgets;
-    const select = ws.find((w): w is Extract<MiniAppWidget, { kind: "select" }> => w.kind === "select")!;
-    expect(select.name).toBe("reportDetail");
-    expect(select.options.map((o) => o.value)).toEqual(["short", "full"]);
-    const checklist = ws.find((w): w is Extract<MiniAppWidget, { kind: "checklist" }> => w.kind === "checklist")!;
-    expect(checklist.name).toBe("reportSections");
-    expect(checklist.defaultValue).toBe("cpu, mem, disk");
-    expect(checklist.options.map((o) => o.value)).toEqual(["cpu", "mem", "disk"]);
-    const status = ws.find((w): w is Extract<MiniAppWidget, { kind: "status" }> => w.kind === "status" && w.notify !== undefined)!;
+    expect(ws.some((w) => w.kind === "select")).toBe(false);
+    expect(ws.some((w) => w.kind === "checklist")).toBe(false);
+    const statuses = ws.filter(
+      (w): w is Extract<MiniAppWidget, { kind: "status" }> =>
+        w.kind === "status" && w.notify !== undefined,
+    );
+    expect(statuses).toHaveLength(2);
+    const status = statuses.find((w) => w.label === "Загрузка CPU")!;
     // Mapped rules still MATCH the scripts' raw English echoes...
     expect(status.mapping.rules?.map((r) => r.match)).toEqual(["Normal", "High"]);
     // ...only the DISPLAY labels are Russian.
     expect(status.mapping.rules?.map((r) => r.label)).toEqual(["Норма", "Высокая"]);
     expect(status.notify?.rules).toEqual([{ match: "High" }]);
+    const memoryStatus = statuses.find((w) => w.label === "Загрузка RAM")!;
+    expect(memoryStatus.mapping.rules?.map((r) => r.match)).toEqual([
+      "Normal",
+      "High",
+    ]);
+    expect(memoryStatus.mapping.rules?.map((r) => r.label)).toEqual([
+      "Норма",
+      "Высокая",
+    ]);
+    expect(memoryStatus.notify?.body).toContain("${threshold}");
     const toggle = ws.find((w): w is Extract<MiniAppWidget, { kind: "toggle" }> => w.kind === "toggle")!;
     expect(toggle.status?.onValue).toBe("Recording");
-    // Both logs (process + connectivity) are pause targets now.
-    expect(toggle.pausesPollingOf).toHaveLength(2);
+    // CPU, memory, and connectivity logs are all pause targets now.
+    expect(toggle.pausesPollingOf).toHaveLength(3);
     const slider = ws.find((w): w is Extract<MiniAppWidget, { kind: "slider" }> => w.kind === "slider")!;
     expect(slider.name).toBe("threshold");
-    const artifact = ws.find((w): w is Extract<MiniAppWidget, { kind: "artifact" }> => w.kind === "artifact")!;
-    expect(artifact.name).toBe("reportPath");
+    expect(ws.some((w) => w.kind === "artifact")).toBe(false);
   });
 
   it("defaults to English when no language is passed", () => {
@@ -329,5 +343,41 @@ describe("buildMiniAppSeedsForPlatform — ru localization", () => {
     expect(
       ws.some((w) => (w as { label: string }).label === "Время работы"),
     ).toBe(false);
+  });
+
+  it("gives RAM full-width stacked output and keeps Disks focused", () => {
+    const seed = ru();
+    const tabs = seed.tabs ?? [];
+    const ramTab = tabs.find((tab) => tab.label === "RAM");
+    expect(ramTab).toBeDefined();
+    if (ramTab === undefined) return;
+    const ramLayouts = seed.tabLayouts?.[ramTab.id] ?? {};
+    const trend = seed.widgets.find(
+      (w) => w.label === "Тренд занятой памяти",
+    )!;
+    const log = seed.widgets.find((w) => w.label === "Топ-процесс по памяти")!;
+    const trendLayout = ramLayouts[trend.id]!;
+    const logLayout = ramLayouts[log.id]!;
+    expect(trendLayout.x).toBe(16);
+    expect(trendLayout.w).toBe(368);
+    expect(logLayout.x).toBe(16);
+    expect(logLayout.w).toBe(368);
+    expect(logLayout.y).toBe(trendLayout.y + trendLayout.h);
+    expect(seed.tabPanelSizes?.[ramTab.id]).toEqual({ w: 400, h: 288 });
+
+    const diskTab = tabs.find((tab) => tab.label === "Диски");
+    expect(diskTab).toBeDefined();
+    if (diskTab === undefined) return;
+    const diskIds = Object.entries(seed.widgetTabs ?? {})
+      .filter(([, tabId]) => tabId === diskTab.id)
+      .map(([widgetId]) => widgetId);
+    const diskWidgets = seed.widgets.filter((w) => diskIds.includes(w.id));
+    expect(diskWidgets.map((w) => w.kind)).toEqual(["table"]);
+    expect(tabs.map((tab) => tab.label)).toEqual([
+      "CPU",
+      "RAM",
+      "Сеть",
+      "Диски",
+    ]);
   });
 });

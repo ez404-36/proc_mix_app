@@ -10553,6 +10553,78 @@ input[type="number"]::-webkit-inner-spin-button {
   background: var(--color-surface);
 }
 
+/* Named Interface pages inside the runner's Interface/Console shell. The
+   strip sits above the absolute-positioned widget panel so widget x/y
+   coordinates remain identical to a legacy single-page mini-app. */
+.miniapp-runner__interface {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min-content;
+  padding-top: 16px;
+}
+
+.miniapp-interface-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  overflow-x: auto;
+}
+
+.miniapp-interface-tab {
+  flex-shrink: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md, 8px);
+  padding: 5px 10px;
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.miniapp-interface-tab:hover {
+  color: var(--color-text);
+  background: var(--console-btn-hover-bg, var(--color-border));
+}
+
+.miniapp-interface-tab.is-active {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+/* Editor mirror of the runner's Interface pages: same outside-the-panel
+   placement, so the author sees exactly which widgets belong to the page. */
+.ma-canvas-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+  overflow-x: auto;
+}
+
+.ma-canvas-tab {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md, 8px);
+  padding: 4px 9px;
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ma-canvas-tab:hover {
+  color: var(--color-text);
+  background: var(--console-btn-hover-bg, var(--color-border));
+}
+
+.ma-canvas-tab.is-active {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
 /* Absolutely positioned widget slot. Inline style supplies left/top/width/
    height; this rule centers the widget card within its layout box. */
 .miniapp-runner__widget-slot {
@@ -11408,6 +11480,25 @@ input[type="number"]::-webkit-inner-spin-button {
   display: flex;
   gap: 10px;
   flex-wrap: wrap;
+}
+
+/* Tab rows keep the label and its three compact controls on one line. The
+   input is the only shrinking item; icon buttons never wrap underneath it. */
+.ma-tabs-editor__row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: nowrap;
+}
+
+.ma-tabs-editor__row .input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 8px 10px;
+}
+
+.ma-tabs-editor__row .btn--icon {
+  flex-shrink: 0;
 }
 
 .ma-editor__row > .form-field {

@@ -251,7 +251,7 @@ describe("MiniAppRunner — header", () => {
     expect(screen.getByText("System Info")).toBeTruthy();
     expect(
       screen.queryByText(
-        "Live dashboard: uptime, CPU and memory gauges with threshold alerting, a disk table, a process log, and a configurable system report",
+        "Tabbed dashboard: CPU and memory status, gauges, trends and process logs, network gaps, and a disk table",
       ),
     ).toBeNull();
 
@@ -260,7 +260,7 @@ describe("MiniAppRunner — header", () => {
     });
     const tooltip = await screen.findByRole("tooltip");
     expect(tooltip.textContent).toBe(
-      "Live dashboard: uptime, CPU and memory gauges with threshold alerting, a disk table, a process log, and a configurable system report",
+      "Tabbed dashboard: CPU and memory status, gauges, trends and process logs, network gaps, and a disk table",
     );
   });
 

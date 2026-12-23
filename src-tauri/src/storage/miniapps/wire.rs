@@ -608,6 +608,40 @@ pub struct MiniAppTableRowActionRecord {
     pub shell: Option<String>,
 }
 
+/// One named page of the runner Interface area. Mirrors the TS `MiniAppTab`.
+/// Stored as part of the `tabs_json` root object (never as a SQLite row).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MiniAppTabRecord {
+    pub id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+}
+
+/// Optional Interface tab configuration and widget assignments. Keeping both
+/// in one root document makes tab deletion atomic and avoids adding a
+/// `tabId` field to every widget variant. Mirrors `MiniApp.tabs` +
+/// `MiniApp.widgetTabs`; `None` is the pre-tabs legacy panel.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MiniAppTabsRecord {
+    #[serde(default)]
+    pub tabs: Vec<MiniAppTabRecord>,
+    #[serde(default)]
+    pub widget_tabs: std::collections::HashMap<String, String>,
+    /// Independent geometry per Interface page. The outer key is a tab id;
+    /// the inner key is a widget id. Missing widgets fall back to their
+    /// shared `layout`, so legacy panels and fresh tabs need no back-fill.
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub tab_layouts:
+        std::collections::HashMap<String, std::collections::HashMap<String, WidgetLayoutRecord>>,
+    /// Independent page size per Interface page; missing tabs use the
+    /// mini-app's shared `panelSize`.
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub tab_panel_sizes: std::collections::HashMap<String, PanelSizeRecord>,
+}
+
 /// Materialised representation of a single mini-app as stored in SQLite and
 /// exchanged over IPC. The `widgets`, `tags`, and `os` columns are
 /// persisted as JSON-encoded TEXT columns (`widgets_json`, `tags_json`,
@@ -632,6 +666,10 @@ pub struct MiniAppRecord {
     pub icon: Option<String>,
     #[serde(default)]
     pub widgets: Vec<MiniAppWidgetRecord>,
+    /// Optional named Interface pages + widget→tab assignments. Persisted as
+    /// the `tabs_json` TEXT column; `None` = the legacy single-page panel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tabs: Option<MiniAppTabsRecord>,
     pub tags: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category_id: Option<String>,
