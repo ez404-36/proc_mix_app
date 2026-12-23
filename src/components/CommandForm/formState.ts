@@ -77,6 +77,28 @@ export function defaultShellForPlatform(
 }
 
 /**
+ * Fallback order for a CREATE form when the platform's first-choice
+ * shell is not installed. Prefer native shells before Unix-like shells:
+ * on Windows this prevents Git Bash / WSL bash (which may be on PATH)
+ * from beating cmd just because `bash` is earlier in detection order.
+ */
+function fallbackShellsForPlatform(
+  platform: PlatformOrUnknown | null,
+): ReadonlyArray<Shell> {
+  switch (platform) {
+    case "macos":
+      return ["zsh", "bash", "sh"];
+    case "windows":
+      return ["powershell", "cmd", "pwsh"];
+    case "linux":
+    case "unknown":
+    case null:
+    default:
+      return ["bash", "sh", "zsh"];
+  }
+}
+
+/**
  * Pick the shell to pre-select for a fresh CREATE form. Prefers the
  * platform default when it's actually installed; otherwise falls back
  * to the first detected shell; otherwise returns the platform default
@@ -89,6 +111,10 @@ export function pickCreateModeShell(
 ): Shell {
   const preferred = defaultShellForPlatform(platform);
   if (available.includes(preferred)) return preferred;
+  const fallback = fallbackShellsForPlatform(platform).find((shell) =>
+    available.includes(shell),
+  );
+  if (fallback !== undefined) return fallback;
   if (available.length > 0) {
     const first = available[0];
     if (first !== undefined) return first;

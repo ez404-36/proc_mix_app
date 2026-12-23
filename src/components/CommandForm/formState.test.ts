@@ -45,6 +45,7 @@ describe("pickCreateModeShell", () => {
 
   it("falls back to the first detected shell when the default is absent", () => {
     expect(pickCreateModeShell("macos", ["bash", "sh"])).toBe("bash");
+    expect(pickCreateModeShell("windows", ["bash", "cmd"])).toBe("cmd");
   });
 
   it("returns the platform default when nothing is detected", () => {

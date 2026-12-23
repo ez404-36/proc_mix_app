@@ -15,13 +15,12 @@ import type {
   Command,
   CommandScope,
   OutputSchema,
-  Shell,
   VariableSpec,
 } from "../../types";
-import { getCachedPlatform } from "../../utils/platform";
-import { getCachedAvailableShells } from "../../utils/shells";
 import { parseUtilityNamesWithRanges } from "../../utils/utilityName";
 import type { UtilityNameRange } from "../../utils/utilityName";
+import { useRuntimeShellDefaults } from "../../hooks/useRuntimeShellDefaults";
+import type { RuntimeShellDefaults } from "../../hooks/useRuntimeShellDefaults";
 import { useUtilitiesHelp } from "../../hooks/useUtilityHelp";
 import { useAdminEscalation } from "../../hooks/useAdminEscalation";
 import { useCommandLiveRun } from "../../hooks/useCommandLiveRun";
@@ -181,7 +180,18 @@ export interface CommandFormProps {
  * element opened the modal once it closes.
  */
 export function CommandForm(props: CommandFormProps): ReactElement | null {
+  const runtimeDefaults = useRuntimeShellDefaults();
+  // A one-frame gate is preferable to initializing with `platform=null`,
+  // which would make Windows forms default to `bash` before IPC resolves.
+  if (runtimeDefaults === null) return null;
+  return <CommandFormResolved {...props} runtimeDefaults={runtimeDefaults} />;
+}
+
+function CommandFormResolved(
+  props: CommandFormProps & { runtimeDefaults: RuntimeShellDefaults },
+): ReactElement | null {
   const {
+    runtimeDefaults,
     command,
     mode,
     onClose,
@@ -207,17 +217,8 @@ export function CommandForm(props: CommandFormProps): ReactElement | null {
 
   const nameInputRef = useRef<HTMLInputElement | null>(null);
 
-  const platform = getCachedPlatform();
-  // Snapshot the available-shells cache once per mount. The shell list
-  // cannot change for the lifetime of the process — `loadAvailableShells`
-  // fetches it once at startup and never invalidates — so we don't need
-  // to subscribe to changes. `null` (still loading) is treated as an
-  // empty list; `pickCreateModeShell` falls back to the platform default
-  // in that case.
-  const availableShells: ReadonlyArray<Shell> = useMemo(
-    () => getCachedAvailableShells() ?? [],
-    [],
-  );
+  const platform = runtimeDefaults.platform;
+  const availableShells = runtimeDefaults.shells;
 
   // Re-initialize whenever a new open is requested. We key off the command's
   // id (or "create" for the create path) so re-opening the same edit target
@@ -856,8 +857,7 @@ export function CommandForm(props: CommandFormProps): ReactElement | null {
   // resolved (cache !== null) and returned an empty list. While the
   // cache is still loading we keep the advisory hidden to avoid a
   // misleading flash; the platform-default fallback covers that case.
-  const detectionResolved = getCachedAvailableShells() !== null;
-  const showNoShellsWarning = detectionResolved && availableShells.length === 0;
+  const showNoShellsWarning = availableShells.length === 0;
 
   // Remote runs can't be elevated in this version (local sudo/UAC doesn't map
   // onto a remote host). When the target is remote, the admin checkbox is

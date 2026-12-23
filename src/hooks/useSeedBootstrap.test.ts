@@ -102,12 +102,13 @@ describe("useSeedBootstrap - existing commands", () => {
     await waitFor(() => {
       expect(hydrateCommands).toHaveBeenCalled();
     });
-    // Let any (unexpected) async continuation run.
+    // Let the async continuation reach the non-empty-library branch.
     await Promise.resolve();
     await Promise.resolve();
 
     // Assert: the seed branch was never entered.
-    expect(getPlatformMock).not.toHaveBeenCalled();
+    // Platform is still prewarmed for the create-form shell default.
+    expect(getPlatformMock).toHaveBeenCalledTimes(1);
     expect(initializeSeeds).not.toHaveBeenCalled();
   });
 });
@@ -164,8 +165,9 @@ describe("useSeedBootstrap - cancellation guards", () => {
     await Promise.resolve();
     await Promise.resolve();
 
-    // Assert: the guard short-circuited before seeding.
-    expect(getPlatformMock).not.toHaveBeenCalled();
+    // Assert: platform prewarm is independent of seeding, but the seed
+    // continuation itself was cancelled.
+    expect(getPlatformMock).toHaveBeenCalledTimes(1);
     expect(initializeSeeds).not.toHaveBeenCalled();
   });
 

@@ -13,11 +13,14 @@ import type { Platform } from "../types/platform";
  *   1. Hydrate the Zustand store from the Rust-backed SQLite database.
  *      On first launch this returns an empty array; on subsequent
  *      launches it returns whatever the user has saved.
- *   2. If (and only if) the hydrated set is empty, resolve the host
- *      platform via the Rust `get_platform` IPC and write the demo
- *      seed entries into the store + database. Seeds are therefore
- *      created exactly once per machine — subsequent restarts skip
- *      this branch and just load the persisted rows.
+ *   2. Resolve the host platform and available shells before any create
+ *      form can be opened. The platform is required both for seeding an
+ *      empty library and for the CREATE-form shell default; a non-empty
+ *      library must not skip that prewarm.
+ *   3. If (and only if) the hydrated set is empty, write the demo seed
+ *      entries into the store + database. Seeds are therefore created
+ *      exactly once per machine — subsequent restarts skip this branch
+ *      and just load the persisted rows.
  *
  * Mini-apps have no seed step: their store is hydrated in parallel like
  * workflows/schedules, and the built-in examples are offered on demand via
@@ -32,11 +35,10 @@ export function useSeedBootstrap(): void {
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      // Kick off shell detection in parallel with DB hydration. Result
-      // is cached inside `loadAvailableShells`; no await chain needed
-      // here because the CommandForm reads the cache directly when it
-      // opens. If detection is still in-flight by then, the form falls
-      // back to a platform default — see `getCachedAvailableShells`.
+      // Prewarm the runtime defaults while DB hydration continues. The
+      // same `getPlatform()` promise is reused for seeding below, so the
+      // empty-library path performs one IPC request, not two.
+      const platformPromise = getPlatform();
       void loadAvailableShells();
 
       // Hydrate workflows in parallel with commands — the two stores are
@@ -58,7 +60,7 @@ export function useSeedBootstrap(): void {
 
       if (useCommandStore.getState().commands.length > 0) return;
 
-      const platform = await getPlatform();
+      const platform = await platformPromise;
       if (cancelled) return;
       const resolved: Platform = platform === "unknown" ? "linux" : platform;
       useCommandStore.getState().initializeSeeds(resolved);
