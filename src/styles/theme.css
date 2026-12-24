@@ -36,6 +36,10 @@
      declared anywhere; it is declared here so a rename is a single edit. */
   --color-bg-elevated: #ffffff;
   --color-surface-hover: rgba(15, 23, 42, 0.05);
+  /* App-owned shell tokens keep the sidebar distinct from the white content
+     area and make item hovers visible on the already-tinted sidebar. */
+  --app-sidebar-bg: #e9eef5;
+  --app-sidebar-hover-bg: rgba(15, 23, 42, 0.08);
   /* Monospace stack is theme-independent; declared once here, dark inherits. */
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
@@ -123,6 +127,8 @@
      above the panel it overlays rather than merging into it. */
   --color-bg-elevated: #253449;
   --color-surface-hover: rgba(255, 255, 255, 0.07);
+  --app-sidebar-bg: var(--color-surface);
+  --app-sidebar-hover-bg: rgba(255, 255, 255, 0.09);
 
   --console-bg: #0b1220;
   --console-header-bg: #111827;
@@ -241,7 +247,7 @@ select {
 .app-sidebar {
   width: 220px;
   flex-shrink: 0;
-  background: var(--color-surface);
+  background: var(--app-sidebar-bg);
   border-right: 1px solid var(--color-border);
   display: flex;
   flex-direction: column;
@@ -311,7 +317,7 @@ select {
 }
 
 .app-sidebar__collapse-toggle:hover {
-  background: var(--color-bg);
+  background: var(--app-sidebar-hover-bg);
   color: var(--color-text);
 }
 
@@ -333,6 +339,7 @@ select {
   color: var(--color-text);
   font-size: 14px;
   font-weight: 500;
+  line-height: 20px;
   text-align: left;
   transition:
     background 0.15s,
@@ -340,7 +347,7 @@ select {
 }
 
 .app-sidebar__nav-button:hover {
-  background: var(--color-bg);
+  background: var(--app-sidebar-hover-bg);
 }
 
 .app-sidebar__nav-button.is-active {
@@ -1003,6 +1010,12 @@ select {
 .btn--ghost:hover:not(:disabled) {
   background: var(--color-surface);
   border-color: var(--color-border);
+}
+
+/* The theme-cycle control sits on the sidebar, not on the page background:
+   use the sidebar's stronger hover wash instead of the global ghost hover. */
+.app-sidebar .btn--ghost:hover:not(:disabled) {
+  background: var(--app-sidebar-hover-bg);
 }
 
 .btn--icon {
@@ -8943,7 +8956,7 @@ input[type="number"]::-webkit-inner-spin-button {
   transition: background 0.15s;
 }
 .app-sidebar__update:hover {
-  background: var(--color-hover);
+  background: var(--app-sidebar-hover-bg);
 }
 
 .command-form--update {
@@ -9487,20 +9500,25 @@ input[type="number"]::-webkit-inner-spin-button {
 .http-server-indicator {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   width: 100%;
-  padding: 8px 10px;
+  padding: 10px 12px;
   border: 1px solid transparent;
   border-radius: 8px;
   background: transparent;
   color: var(--color-text);
-  font-size: 13px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
   cursor: pointer;
   text-align: left;
+  transition:
+    background 0.15s,
+    color 0.15s;
 }
 
 .http-server-indicator:hover {
-  background: var(--color-surface-hover);
+  background: var(--app-sidebar-hover-bg);
 }
 
 .http-server-indicator__icon {
@@ -9518,6 +9536,27 @@ input[type="number"]::-webkit-inner-spin-button {
 .http-server-indicator__toggle {
   display: inline-flex;
   flex-shrink: 0;
+}
+
+/* Keep the control and label on the same deterministic 20px line used by the
+   other sidebar rows; otherwise the browser's `normal` line height and the
+   larger standard switch make this hover highlight taller. */
+.http-server-indicator .toggle-switch {
+  width: 36px;
+  height: 20px;
+  margin: 0;
+  line-height: 1;
+}
+
+.http-server-indicator .toggle-switch__thumb {
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+}
+
+.http-server-indicator .toggle-switch.is-on .toggle-switch__thumb {
+  transform: translateX(16px);
 }
 
 /* --- Portal panel (createPortal to body, like the command palette). --- */
