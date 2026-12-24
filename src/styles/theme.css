@@ -276,8 +276,8 @@ select {
 }
 
 /* Brand logo — the app's multi-colour gradient mark (not a monochrome
-   icon-family glyph). Sits left of the "ProcMix" wordmark and stays
-   visible when the sidebar is collapsed. */
+   icon-family glyph). Sits left of the "ProcMix" wordmark and is removed
+   when the sidebar is collapsed. */
 .app-sidebar__brand-logo {
   flex-shrink: 0;
   width: 24px;
@@ -439,17 +439,13 @@ select {
   padding-right: 8px;
 }
 
+/* Collapsed: only the toggle remains in the brand row. */
 .app-sidebar--collapsed .app-sidebar__brand {
-  flex-direction: column;
-  align-items: center;
   justify-content: center;
   padding-left: 0;
   padding-right: 0;
 }
 
-/* Collapsed: the logo sits centered on its own row above the toggle, so the
-   `margin-left: auto` that pins the toggle right in the expanded row must not
-   apply (it would push the toggle off-centre). */
 .app-sidebar--collapsed .app-sidebar__brand .app-sidebar__collapse-toggle {
   margin-left: 0;
 }

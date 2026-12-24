@@ -209,14 +209,16 @@ function App(): ReactElement {
             }`}
           >
             <div className="app-sidebar__brand">
-              <img
-                className="app-sidebar__brand-logo"
-                src={logoUrl}
-                alt=""
-                aria-hidden="true"
-                width={24}
-                height={24}
-              />
+              {!sidebarCollapsed && (
+                <img
+                  className="app-sidebar__brand-logo"
+                  src={logoUrl}
+                  alt=""
+                  aria-hidden="true"
+                  width={24}
+                  height={24}
+                />
+              )}
               {!sidebarCollapsed && (
                 <span className="app-sidebar__brand-text">
                   {t("common.appName")}
