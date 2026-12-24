@@ -984,8 +984,9 @@ function InnerCanvas({ workflowId }: WorkflowCanvasProps): ReactElement {
     : t("editor.newWorkflow");
 
   return (
-    <>
-      <header className="view-header wf-header">
+    <div className="editor-view__layout">
+      <div className="editor-view__main">
+        <header className="view-header wf-header">
         <div>
           <h1 className="view-title">{headerTitle}</h1>
           <p className="view-subtitle">{t("editor.subtitle")}</p>
@@ -1021,7 +1022,9 @@ function InnerCanvas({ workflowId }: WorkflowCanvasProps): ReactElement {
         </div>
       </header>
 
-      <div className={`wf-editor${fullscreen ? " wf-editor--fullscreen" : ""}`}>
+        <div
+          className={`wf-editor${fullscreen ? " wf-editor--fullscreen" : ""}`}
+        >
       <aside className="wf-palette">
         <div className="wf-palette__section">
           <h3 className="wf-palette__title">{t("editor.palette.nodes")}</h3>
@@ -1273,20 +1276,6 @@ function InnerCanvas({ workflowId }: WorkflowCanvasProps): ReactElement {
         onPromote={(cmd) => onPromoteCommand(cmd.id)}
       />
 
-      <AssistantPanel
-          target="workflow"
-          objectId={currentId}
-          draftVersion={workflowAssistantContext.draftVersion}
-          context={workflowAssistantContext}
-          title={headerTitle}
-          onApplyPatch={applyAssistantPatch}
-      />
-      {assistantApplyError !== null ? (
-        <p className="assistant-panel__error" role="alert">
-          {t("assistant.applyFailed")}
-        </p>
-      ) : null}
-
       <ConfirmDialog
         open={promotePendingOpen}
         title={t("editor.promoteConfirm.title")}
@@ -1296,8 +1285,25 @@ function InnerCanvas({ workflowId }: WorkflowCanvasProps): ReactElement {
         onConfirm={confirmPromote}
         onCancel={cancelPromote}
       />
+        </div>
       </div>
-    </>
+      <div className="editor-view__assistant">
+        <AssistantPanel
+          target="workflow"
+          objectId={currentId}
+          draftVersion={workflowAssistantContext.draftVersion}
+          context={workflowAssistantContext}
+          title={headerTitle}
+          onApplyPatch={applyAssistantPatch}
+          variant="embedded"
+        />
+        {assistantApplyError !== null ? (
+          <p className="assistant-panel__error" role="alert">
+            {t("assistant.applyFailed")}
+          </p>
+        ) : null}
+      </div>
+    </div>
   );
 }
 

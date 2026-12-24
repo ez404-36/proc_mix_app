@@ -1164,7 +1164,8 @@ function CommandFormResolved(
           </div>
         ) : null}
       </div>
-      <AssistantPanel
+      <div className="command-editor-view__assistant">
+        <AssistantPanel
           target="command"
           objectId={command?.id ?? null}
           draftVersion={assistantContext.draftVersion}
@@ -1176,12 +1177,14 @@ function CommandFormResolved(
             if (runTarget === "global") void handleRunGlobal();
             else void handleRun();
           }}
-      />
-      {assistantApplyError !== null ? (
-        <p className="assistant-panel__error" role="alert">
-          {t("assistant.applyFailed")}
-        </p>
-      ) : null}
+          variant="embedded"
+        />
+        {assistantApplyError !== null ? (
+          <p className="assistant-panel__error" role="alert">
+            {t("assistant.applyFailed")}
+          </p>
+        ) : null}
+      </div>
       </>
   );
 }

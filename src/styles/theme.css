@@ -3053,9 +3053,36 @@ body.is-editor-fullscreen .output-panel {
    confirm/meta/export dialogs reuse those classes as their modal box. */
 .command-editor-view {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
+  align-items: stretch;
+  gap: 12px;
   height: 100%;
   min-height: 0;
+}
+
+.command-editor-view__assistant {
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  width: fit-content;
+  min-width: 44px;
+  max-width: min(calc(320px + 12px), calc(42vw + 12px));
+  min-height: 0;
+}
+
+.command-editor-view__assistant .assistant-panel--embedded {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 0;
+  /* Keep the app scrollport usable when the scrollbar is rendered as an
+     overlay along the editor's right edge. */
+  margin-right: 12px;
+}
+
+.command-editor-view__assistant .assistant-panel--embedded.assistant-panel--collapsed {
+  flex: 0 0 44px;
+  width: 44px;
 }
 
 .command-editor-view .command-form {
@@ -3063,6 +3090,7 @@ body.is-editor-fullscreen .output-panel {
   max-width: 1100px;
   max-height: none;
   flex: 1 1 auto;
+  min-width: 0;
   min-height: 0;
   /* No floating-card chrome inside the page — the view provides the frame. */
   border: none;
@@ -3609,7 +3637,7 @@ body.is-editor-fullscreen .output-panel {
 .command-form__tabs {
   display: flex;
   gap: 4px;
-  padding: 0 4px;
+  padding: 0 20px;
   border-bottom: 1px solid var(--color-border);
   flex-shrink: 0;
 }
@@ -3994,7 +4022,8 @@ input[type="number"]::-webkit-inner-spin-button {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 4px 4px 16px;
+  flex-wrap: wrap;
+  padding: 4px 20px 16px;
   margin-bottom: 8px;
 }
 
@@ -5817,10 +5846,21 @@ input[type="number"]::-webkit-inner-spin-button {
 .assistant-panel--embedded.assistant-panel--collapsed {
   flex-basis: 44px;
   width: 44px;
+  align-self: flex-start;
+  height: auto;
+  min-height: 0;
 }
 
 .assistant-panel--embedded .assistant-panel__messages {
   padding: 10px;
+}
+
+/* Inside an embedded rail, a collapsed panel should be a compact trigger —
+   not a full-height empty column with only its label at the top. */
+.assistant-panel--embedded .assistant-panel__collapsed-trigger {
+  height: auto;
+  padding: 10px 0 8px;
+  border-radius: 8px;
 }
 
 /* The one-line assistant composer already provides the compact height. */
@@ -5850,6 +5890,47 @@ input[type="number"]::-webkit-inner-spin-button {
      scrollable `.app-main` scroll instead of the fixed-height parent clipping
      the canvas (whose `.wf-editor` keeps a 480px usable floor). */
   min-height: 100%;
+}
+
+/* The workflow editor owns its assistant rail: it reserves layout space beside
+   the header + canvas instead of floating over the editor's right-edge
+   actions. Collapsed/expanded widths come from the shared embedded panel. */
+.editor-view__layout {
+  display: flex;
+  align-items: stretch;
+  gap: 12px;
+  min-height: 0;
+}
+
+.editor-view__main {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.editor-view__assistant {
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  width: fit-content;
+  min-width: 44px;
+  max-width: min(calc(320px + 12px), calc(42vw + 12px));
+  min-height: 0;
+}
+
+.editor-view__assistant .assistant-panel--embedded {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 0;
+  margin-right: 12px;
+}
+
+.editor-view__assistant
+  .assistant-panel--embedded.assistant-panel--collapsed {
+  flex: 0 0 44px;
+  width: 44px;
 }
 
 /* Editor section header: the dynamic title block on the left and the
