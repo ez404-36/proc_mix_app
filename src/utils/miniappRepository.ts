@@ -173,6 +173,7 @@ export interface StatusSourceRecord {
   headers?: Record<string, string> | null;
   body?: string | null;
   intervalMs?: number | null;
+  // `self` variant carries no author-visible configuration.
 }
 
 /** Wire format matching the Rust `StatusRuleRecord` (`match_value` is
@@ -500,6 +501,9 @@ function sourceToRecord(s: StatusSource): StatusSourceRecord {
   if (s.kind === "commandRef") {
     return { kind: "commandRef", commandId: s.commandId };
   }
+  if (s.kind === "self") {
+    return { kind: "self" };
+  }
   if (s.kind === "http") {
     return httpSpecToRecord(s);
   }
@@ -514,6 +518,9 @@ function sourceToRecord(s: StatusSource): StatusSourceRecord {
 function recordToSource(r: StatusSourceRecord): StatusSource {
   if (r.kind === "commandRef") {
     return { kind: "commandRef", commandId: r.commandId ?? "" };
+  }
+  if (r.kind === "self") {
+    return { kind: "self" };
   }
   if (r.kind === "http") {
     return recordToHttpSpec(r);
@@ -1396,6 +1403,9 @@ export async function runStatusProbe(
   source: StatusSource,
   variableValues?: Record<string, string>,
 ): Promise<StatusProbeResultRecord> {
+  if (source.kind === "self") {
+    return invoke<StatusProbeResultRecord>("run_miniapp_self_metrics");
+  }
   // HTTP sources NEVER run through the shell executor or the renderer's
   // `fetch` — they dispatch to the kernel-side probe command, which performs
   // the substitution and the request itself (see `run_miniapp_http_probe`).

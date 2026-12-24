@@ -32,6 +32,7 @@ import { History } from "./components/History";
 import { Settings } from "./components/Settings";
 import { Plugins } from "./components/Plugins";
 import { CommandPalette } from "./components/CommandPalette";
+import { ProcMixSelfMetricsTooltip } from "./components/ProcMixSelfMetricsTooltip";
 import { HttpServerPanel } from "./components/HttpServerPanel";
 import { EnvManager } from "./components/EnvManager";
 import { OutputPanel } from "./components/OutputPanel";
@@ -324,6 +325,9 @@ function App(): ReactElement {
             </div>
           </aside>
           <main className="app-main">
+            <div className="app-main__metrics-bar">
+              <ProcMixSelfMetricsTooltip />
+            </div>
             <Suspense
               fallback={
                 <div className="empty-state">{t("common.loading")}</div>

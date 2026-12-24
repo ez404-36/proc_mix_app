@@ -389,6 +389,9 @@ function validateSource(
     validateHttpSpec(issues, source, widgetId, prefix, artifactNames);
     return;
   }
+  if (source.kind === "self") {
+    return;
+  }
   if (source.script.trim() === "") {
     issues.push({
       widgetId,

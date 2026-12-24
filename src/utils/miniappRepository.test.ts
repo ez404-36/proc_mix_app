@@ -370,6 +370,11 @@ describe("miniappRepository — http probe IPC dispatch", () => {
     expect(payload.input?.variableValues).toEqual({ host: "eu-west" });
   });
 
+  it("dispatches a self source to the built-in shell-free metrics command", async () => {
+    await runStatusProbe({ kind: "self" });
+    expect(invokeMock).toHaveBeenCalledWith("run_miniapp_self_metrics");
+  });
+
   it("runs an http widget action through the same kernel command", async () => {
     await runMiniAppHttpAction(
       { url: "https://hooks.example.com", method: "GET" },

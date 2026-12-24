@@ -485,7 +485,17 @@ select {
 .app-main {
   flex: 1;
   overflow: auto;
-  padding: 32px 40px;
+  padding: 12px 40px 32px;
+}
+
+/* Reserved strip for the application-wide resource tooltip. It owns layout
+   space so the trigger can never sit on top of a view's title; a view starts
+   below it. */
+.app-main__metrics-bar {
+  display: flex;
+  align-items: center;
+  height: 20px;
+  margin-bottom: 8px;
 }
 
 .view-header {
@@ -10645,6 +10655,93 @@ input[type="number"]::-webkit-inner-spin-button {
   border: 1px solid var(--color-border);
   border-radius: 10px;
   background: var(--color-surface);
+}
+
+/* Whole-application resource tooltip, hosted by the reserved main-area strip.
+   The button is its own family (not `.btn`) because it is informational
+   chrome, not an action. */
+.proc-mix-metrics {
+  position: relative;
+  display: inline-flex;
+}
+
+.proc-mix-metrics__trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: help;
+}
+
+.proc-mix-metrics__trigger:hover,
+.proc-mix-metrics__trigger:focus-visible,
+.proc-mix-metrics.is-open .proc-mix-metrics__trigger {
+  color: var(--color-primary);
+}
+
+.proc-mix-metrics__tooltip {
+  position: absolute;
+  top: 30px;
+  left: 0;
+  z-index: 40;
+  min-width: 210px;
+  padding: 8px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface);
+  box-shadow: var(--shadow-sm);
+  color: var(--color-text);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.proc-mix-metrics__tooltip--error {
+  color: var(--color-danger);
+}
+
+.proc-mix-metrics__table {
+  border-collapse: collapse;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.proc-mix-metrics__table th,
+.proc-mix-metrics__table td {
+  padding: 2px 8px;
+  border-bottom: 1px solid var(--color-border);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.proc-mix-metrics__table th:first-child,
+.proc-mix-metrics__table td:first-child {
+  text-align: left;
+  padding-left: 0;
+}
+
+.proc-mix-metrics__table thead th {
+  color: var(--color-text-muted);
+  font-weight: 600;
+}
+
+.proc-mix-metrics__table tbody th {
+  font-weight: 600;
+}
+
+.proc-mix-metrics__table tr:last-child th,
+.proc-mix-metrics__table tr:last-child td {
+  border-bottom: none;
 }
 
 /* Button / toggle cards host a `.btn` or `.toggle-switch` control that

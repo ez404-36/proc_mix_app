@@ -104,6 +104,12 @@ pub enum StatusSourceRecord {
     /// command a button's `http` action uses. Newtype variant flattening
     /// mirrors [`MiniAppActionRecord::Http`].
     Http(HttpProbeSpec),
+    /// Built-in, shell-free probe that reports ProcMix's own process tree
+    /// (the backend process plus its descendants). There is no author-visible
+    /// configuration: the fields are documented in
+    /// `commands::miniapps::run_miniapp_self_metrics`.
+    #[serde(rename = "self")]
+    SelfMetrics,
 }
 
 /// Strategy used to compare a `StatusRuleRecord.match_value` against the

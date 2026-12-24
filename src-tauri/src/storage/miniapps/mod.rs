@@ -278,7 +278,7 @@ const KNOWN_WIDGET_KINDS: [&str; 13] = [
 /// / `offAction` / `source` / `status.source`). Like [`KNOWN_WIDGET_KINDS`],
 /// anything else is FORWARD data from a newer build and must never poison the
 /// whole record — the widget carrying it is skipped with a warning instead.
-const KNOWN_ACTION_SOURCE_KINDS: [&str; 3] = ["commandRef", "inline", "http"];
+const KNOWN_ACTION_SOURCE_KINDS: [&str; 4] = ["commandRef", "inline", "http", "self"];
 
 /// Return the first unknown nested `kind` discriminator carried by a widget's
 /// wire object: any of `action` / `onAction` / `offAction` / `source` / (for a

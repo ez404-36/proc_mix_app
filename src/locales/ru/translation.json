@@ -26,6 +26,18 @@
     "search": "Поиск",
     "apply": "Применить"
   },
+  "selfMetrics": {
+    "trigger": "Потребление ресурсов ProcMix",
+    "loading": "Читаю потребление ресурсов…",
+    "unavailable": "Данные о ресурсах недоступны",
+    "app": "ProcMix",
+    "children": "Дочерние процессы ({{count}})",
+    "table": {
+      "process": "Процесс",
+      "cpu": "CPU",
+      "ram": "RAM"
+    }
+  },
   "appStartup": {
     "errorTitle": "Ошибка запуска приложения",
     "errorHint": "Перезапустите ProcMix (npm run tauri dev)"
@@ -615,6 +627,7 @@
       "statusConfig": "Статус (необязательно)",
       "source": "Источник",
       "statusScriptHint": "Совет: если используете точное совпадение, пусть скрипт выводит одно чистое значение (например, «... | grep -q pattern && echo connected || echo disconnected»). Режимы «Содержит»/«Regex» работают прямо с сырым выводом — очищать его не нужно.",
+      "selfSourceHint": "Читает ProcMix и его дочерние процессы. Поля: totalCpuPercent, totalMemoryMiB, appCpuPercent, appMemoryMiB, descendantCpuPercent, descendantMemoryMiB, processCount. Колонки таблицы: pid, name, cpu, rss_mib.",
       "intervalMs": "Интервал опроса (мс)",
       "intervalMsHint": "Минимум 1000 мс.",
       "testProbe": "Проверить сейчас",

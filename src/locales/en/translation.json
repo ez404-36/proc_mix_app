@@ -26,6 +26,18 @@
     "search": "Search",
     "apply": "Apply"
   },
+  "selfMetrics": {
+    "trigger": "ProcMix resource usage",
+    "loading": "Reading resource usage…",
+    "unavailable": "Resource usage is unavailable",
+    "app": "ProcMix",
+    "children": "Child processes ({{count}})",
+    "table": {
+      "process": "Process",
+      "cpu": "CPU",
+      "ram": "RAM"
+    }
+  },
   "appStartup": {
     "errorTitle": "App failed to start",
     "errorHint": "Restart ProcMix (npm run tauri dev)"
@@ -607,6 +619,7 @@
       "statusConfig": "Status (optional)",
       "source": "Source",
       "statusScriptHint": "Tip: if using Exact match, make your script print a single clean value (e.g. \"... | grep -q pattern && echo connected || echo disconnected\"). Contains/Regex modes work directly against raw output — no need to pre-clean it.",
+      "selfSourceHint": "Reads ProcMix and its child processes. Fields: totalCpuPercent, totalMemoryMiB, appCpuPercent, appMemoryMiB, descendantCpuPercent, descendantMemoryMiB, processCount. Table output columns: pid, name, cpu, rss_mib.",
       "intervalMs": "Poll interval (ms)",
       "intervalMsHint": "Minimum 1000 ms.",
       "testProbe": "Test probe now",

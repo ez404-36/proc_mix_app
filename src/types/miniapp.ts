@@ -41,7 +41,14 @@ export type MiniAppAction =
 export type StatusSource =
   | { kind: "commandRef"; commandId: string }
   | { kind: "inline"; script: string; shell?: Shell; variables?: VariableSpec[] }
-  | ({ kind: "http" } & MiniAppHttpSpec);
+  | ({ kind: "http" } & MiniAppHttpSpec)
+  /**
+   * Built-in shell-free probe of ProcMix's own process tree (backend process
+   * + descendants). The backend returns named numeric fields such as
+   * `totalCpuPercent` / `totalMemoryMiB`; the process rows are also available
+   * as a whitespace-separated stdout table (`pid name cpu rss_mib`).
+   */
+  | { kind: "self" };
 
 // Один вариант выбора для `select` / `checklist`. `value` — что попадает в
 // артефакт; когда пуст, используется `label` (см. `optionValueFor` в
