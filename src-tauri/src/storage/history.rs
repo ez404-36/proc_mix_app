@@ -1381,6 +1381,7 @@ mod wire_format_tests {
                 parser: None,
                 text: None,
                 join_node_id: None,
+                inline: None,
                 position: NodePosition { x: 0.0, y: 0.0 },
             }],
             edges: vec![WorkflowEdgeRecord {
@@ -2319,6 +2320,7 @@ mod sqlite_integration_tests {
                 parser: None,
                 text: None,
                 join_node_id: None,
+                inline: None,
                 position: NodePosition { x: 0.0, y: 0.0 },
             }],
             edges: vec![],

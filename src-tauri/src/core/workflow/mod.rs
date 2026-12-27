@@ -83,6 +83,8 @@ pub enum WorkflowError {
     LoopMissingConfig(String),
     #[error("loop node {0} must set exactly one of `count` or `while`")]
     LoopMisconfigured(String),
+    #[error("inline node {0} is invalid: {1}")]
+    InvalidInlineNode(String, String),
     #[error("loop node {0} exceeded its maximum of {1} iterations")]
     LoopLimit(String, u32),
     #[error("workflow exceeded the maximum step count (possible cycle)")]

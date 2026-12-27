@@ -6,6 +6,8 @@ interface UseCanvasModalsArgs {
    * clean draft leaves immediately, a dirty one opens the discard confirm.
    */
   isDirty: boolean;
+  /** Creation forms always ask even before their first canvas edit. */
+  forceConfirm?: boolean;
   /**
    * Effect run when the clear/cancel confirm is accepted (reset the canvas to
    * its saved/fresh state and clear stale run highlighting). The hook closes
@@ -49,6 +51,7 @@ interface UseCanvasModals {
  */
 export function useCanvasModals({
   isDirty,
+  forceConfirm = false,
   onClearConfirmed,
   onLeaveEditor,
 }: UseCanvasModalsArgs): UseCanvasModals {
@@ -73,12 +76,12 @@ export function useCanvasModals({
   // Close button: warn about unsaved changes before leaving. A clean draft
   // navigates immediately; a dirty one opens the discard confirmation.
   const requestClose = useCallback((): void => {
-    if (isDirty) {
+    if (isDirty || forceConfirm) {
       setCloseConfirmOpen(true);
       return;
     }
     onLeaveEditor();
-  }, [isDirty, onLeaveEditor]);
+  }, [forceConfirm, isDirty, onLeaveEditor]);
 
   const closeCloseConfirm = useCallback((): void => {
     setCloseConfirmOpen(false);

@@ -29,8 +29,8 @@ use procmix_lib::storage::commands::{
     CommandRecord, OutputFieldRecord, OutputSchemaRecord, VariableSpec,
 };
 use procmix_lib::storage::workflows::{
-    DataAssignmentRecord, DataSourceRecord, LoopConfigRecord, NodePosition, RetryConfigRecord,
-    SwitchCaseRecord, WorkflowEdgeRecord, WorkflowNodeRecord, WorkflowRecord,
+    DataAssignmentRecord, DataSourceRecord, InlineScriptRecord, LoopConfigRecord, NodePosition,
+    RetryConfigRecord, SwitchCaseRecord, WorkflowEdgeRecord, WorkflowNodeRecord, WorkflowRecord,
 };
 use tauri::test::mock_builder;
 use tauri::Listener;
@@ -162,6 +162,7 @@ fn node(id: &str, kind: &str, command_id: Option<&str>) -> WorkflowNodeRecord {
         parser: None,
         text: None,
         join_node_id: None,
+        inline: None,
         position: NodePosition { x: 0.0, y: 0.0 },
     }
 }
@@ -237,6 +238,230 @@ fn linear_workflow(command_id: &str) -> WorkflowRecord {
         api_slug: None,
         api_enabled: false,
         sound: None,
+    }
+}
+
+/// An `inline` node running `script` through the executor.
+fn inline_node(id: &str, script: &str) -> WorkflowNodeRecord {
+    WorkflowNodeRecord {
+        id: id.into(),
+        kind: "inline".into(),
+        command_id: None,
+        label: None,
+        condition: None,
+        cases: Vec::new(),
+        loop_config: None,
+        retry: None,
+        data: Vec::new(),
+        variable_sources: std::collections::BTreeMap::new(),
+        working_dir_source: None,
+        parser: None,
+        text: None,
+        join_node_id: None,
+        inline: Some(InlineScriptRecord {
+            name: None,
+            script: script.into(),
+            shell: None,
+            working_dir: None,
+        }),
+        position: NodePosition { x: 0.0, y: 0.0 },
+    }
+}
+
+/// start → data{who = "world"} → inline(check ${who}) → end.
+fn inline_dataflow_workflow(check_script: &str) -> WorkflowRecord {
+    WorkflowRecord {
+        id: "wf-inline".into(),
+        name: "inline".into(),
+        description: None,
+        icon: None,
+        nodes: vec![
+            node("start", "start", None),
+            WorkflowNodeRecord {
+                id: "set".into(),
+                kind: "data".into(),
+                command_id: None,
+                label: None,
+                condition: None,
+                cases: Vec::new(),
+                loop_config: None,
+                retry: None,
+                data: vec![DataAssignmentRecord {
+                    name: "who".into(),
+                    value: "world".into(),
+                    source: None,
+                }],
+                variable_sources: std::collections::BTreeMap::new(),
+                working_dir_source: None,
+                parser: None,
+                text: None,
+                join_node_id: None,
+                inline: None,
+                position: NodePosition { x: 0.0, y: 0.0 },
+            },
+            inline_node("step", check_script),
+            node("end", "end", None),
+        ],
+        edges: vec![
+            edge("e_start", "start", "set", "out"),
+            edge("e_set", "set", "step", "out"),
+            edge("e_step", "step", "end", "out"),
+        ],
+        tags: Vec::new(),
+        category_id: None,
+        favorite: false,
+        created_at: "2026-05-29T00:00:00Z".into(),
+        updated_at: "2026-05-29T00:00:00Z".into(),
+        last_run_at: None,
+        run_count: 0,
+        api_slug: None,
+        api_enabled: false,
+        sound: None,
+    }
+}
+
+#[tokio::test]
+async fn inline_node_runs_script_through_executor_and_substitutes_data_flow() {
+    let (app, exec_state, wf_state, events) = make_app();
+
+    execute_workflow(
+        app,
+        exec_state,
+        wf_state,
+        inline_dataflow_workflow(r#"[ "${who}" = "world" ]"#),
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+        false,
+    )
+    .await
+    .expect("execute_workflow kicks off");
+
+    let collected = wait_workflow_terminal(events, Duration::from_secs(10)).await;
+    let step_exit = collected.iter().find_map(|e| match e {
+        WorkflowEvent::NodeFinished {
+            node_id, exit_code, ..
+        } if node_id == "step" => Some(*exit_code),
+        _ => None,
+    });
+    assert_eq!(
+        step_exit,
+        Some(Some(0)),
+        "inline script must run through the executor with ${{who}} substituted, events: {collected:?}"
+    );
+    assert!(collected
+        .iter()
+        .any(|e| matches!(e, WorkflowEvent::WorkflowFinished { .. })));
+}
+
+#[tokio::test]
+async fn inline_node_failure_finishes_without_retry() {
+    let (app, exec_state, wf_state, events) = make_app();
+
+    execute_workflow(
+        app,
+        exec_state,
+        wf_state,
+        inline_dataflow_workflow("exit 3"),
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+        false,
+    )
+    .await
+    .expect("execute_workflow kicks off");
+
+    let collected = wait_workflow_terminal(events, Duration::from_secs(10)).await;
+    let step_exit = collected.iter().find_map(|e| match e {
+        WorkflowEvent::NodeFinished {
+            node_id, exit_code, ..
+        } if node_id == "step" => Some(*exit_code),
+        _ => None,
+    });
+    assert_eq!(
+        step_exit,
+        Some(Some(3)),
+        "non-zero inline exit must surface as the node outcome, events: {collected:?}"
+    );
+    assert!(
+        !collected
+            .iter()
+            .any(|e| matches!(e, WorkflowEvent::NodeRetry { .. })),
+        "inline nodes do not retry, events: {collected:?}"
+    );
+    assert!(collected
+        .iter()
+        .any(|e| matches!(e, WorkflowEvent::WorkflowFinished { .. })));
+}
+
+#[tokio::test]
+async fn inline_node_missing_payload_emits_workflow_error() {
+    let (app, exec_state, wf_state, events) = make_app();
+    let mut workflow = inline_dataflow_workflow("exit 0");
+    workflow
+        .nodes
+        .iter_mut()
+        .find(|n| n.id == "step")
+        .unwrap()
+        .inline = None;
+
+    execute_workflow(
+        app,
+        exec_state,
+        wf_state,
+        workflow,
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+        false,
+    )
+    .await
+    .expect("execute_workflow kicks off");
+
+    let collected = wait_workflow_terminal(events, Duration::from_secs(10)).await;
+    assert!(
+        collected
+            .iter()
+            .any(|e| matches!(e, WorkflowEvent::WorkflowError { message, .. }
+            if message.contains("missing inline payload"))),
+        "expected the invalid-inline error, events: {collected:?}"
+    );
+}
+
+#[tokio::test]
+async fn inline_node_empty_script_and_unknown_shell_emit_workflow_error() {
+    for (script, shell, fragment) in [
+        ("   ", None, "empty script"),
+        ("exit 0", Some("definitely-not-a-shell"), "unknown shell"),
+    ] {
+        let (app, exec_state, wf_state, events) = make_app();
+        let mut workflow = inline_dataflow_workflow("exit 0");
+        let step = workflow.nodes.iter_mut().find(|n| n.id == "step").unwrap();
+        let payload = step.inline.as_mut().unwrap();
+        payload.script = script.into();
+        payload.shell = shell.map(Into::into);
+
+        execute_workflow(
+            app,
+            exec_state,
+            wf_state,
+            workflow,
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            false,
+        )
+        .await
+        .expect("execute_workflow kicks off");
+
+        let collected = wait_workflow_terminal(events, Duration::from_secs(10)).await;
+        assert!(
+            collected
+                .iter()
+                .any(|e| matches!(e, WorkflowEvent::WorkflowError { message, .. }
+                    if message.contains(fragment))),
+            "expected {fragment:?} error, events: {collected:?}"
+        );
     }
 }
 
@@ -658,6 +883,7 @@ async fn extracted_field_flows_into_next_node_variable() {
         max_columns: None,
         column_mode: None,
         column_widths: Vec::new(),
+        column_ends: Vec::new(),
         fields: vec![OutputFieldRecord {
             name: "who".into(),
             path: Some("name".into()),
@@ -768,6 +994,7 @@ async fn node_variable_value_overrides_data_flow_field() {
         max_columns: None,
         column_mode: None,
         column_widths: Vec::new(),
+        column_ends: Vec::new(),
         fields: vec![OutputFieldRecord {
             name: "who".into(),
             path: Some("name".into()),
@@ -901,6 +1128,7 @@ fn switch_workflow(test_command_id: &str) -> WorkflowRecord {
         parser: None,
         text: None,
         join_node_id: None,
+        inline: None,
         position: NodePosition { x: 0.0, y: 0.0 },
     };
     WorkflowRecord {
@@ -1029,6 +1257,7 @@ fn counted_loop_workflow(body_command_id: &str, count: u32, max: u32) -> Workflo
         parser: None,
         text: None,
         join_node_id: None,
+        inline: None,
         position: NodePosition { x: 0.0, y: 0.0 },
     };
     WorkflowRecord {
@@ -1196,6 +1425,7 @@ fn counted_loop_workflow_with_items(body_command_id: &str, items: Vec<String>) -
         parser: None,
         text: None,
         join_node_id: None,
+        inline: None,
         position: NodePosition { x: 0.0, y: 0.0 },
     };
     let mut step = node("step", "command", Some(body_command_id));
@@ -1367,6 +1597,7 @@ fn loop_with_join_point_convergence_workflow(
         parser: None,
         text: None,
         join_node_id: None,
+        inline: None,
         position: NodePosition { x: 0.0, y: 0.0 },
     };
     WorkflowRecord {
@@ -1492,6 +1723,7 @@ fn loop_with_dead_end_body_workflow(body_command_id: &str, count: u32) -> Workfl
         parser: None,
         text: None,
         join_node_id: None,
+        inline: None,
         position: NodePosition { x: 0.0, y: 0.0 },
     };
     WorkflowRecord {
@@ -1602,6 +1834,7 @@ fn loop_with_body_reaching_explicit_end_workflow(
         parser: None,
         text: None,
         join_node_id: None,
+        inline: None,
         position: NodePosition { x: 0.0, y: 0.0 },
     };
     WorkflowRecord {
@@ -1716,6 +1949,7 @@ fn nested_loops_mixed_mechanisms_workflow(
         parser: None,
         text: None,
         join_node_id: None,
+        inline: None,
         position: NodePosition { x: 0.0, y: 0.0 },
     };
     let inner = WorkflowNodeRecord {
@@ -1738,6 +1972,7 @@ fn nested_loops_mixed_mechanisms_workflow(
         parser: None,
         text: None,
         join_node_id: None,
+        inline: None,
         position: NodePosition { x: 0.0, y: 0.0 },
     };
     WorkflowRecord {
@@ -1863,6 +2098,7 @@ fn try_workflow(test_command_id: &str, retries: u32) -> WorkflowRecord {
         parser: None,
         text: None,
         join_node_id: None,
+        inline: None,
         position: NodePosition { x: 0.0, y: 0.0 },
     };
     WorkflowRecord {
@@ -2055,6 +2291,7 @@ async fn data_node_pulls_exit_code_from_previous_command() {
         parser: None,
         text: None,
         join_node_id: None,
+        inline: None,
         position: NodePosition { x: 0.0, y: 0.0 },
     };
     let workflow = WorkflowRecord {
@@ -2155,6 +2392,7 @@ fn predicated_condition_workflow(test_command_id: &str, predicate: Condition) ->
         parser: None,
         text: None,
         join_node_id: None,
+        inline: None,
         position: NodePosition { x: 0.0, y: 0.0 },
     };
     WorkflowRecord {
@@ -2257,6 +2495,7 @@ async fn data_node_assignment_flows_into_downstream_command() {
         parser: None,
         text: None,
         join_node_id: None,
+        inline: None,
         position: NodePosition { x: 0.0, y: 0.0 },
     };
     let workflow = WorkflowRecord {
@@ -2353,6 +2592,7 @@ async fn data_node_variable_survives_an_intermediate_command_node() {
         parser: None,
         text: None,
         join_node_id: None,
+        inline: None,
         position: NodePosition { x: 0.0, y: 0.0 },
     };
     // The final command binds its `who` variable to the data-node variable.
@@ -2374,6 +2614,7 @@ async fn data_node_variable_survives_an_intermediate_command_node() {
         parser: None,
         text: None,
         join_node_id: None,
+        inline: None,
         position: NodePosition { x: 0.0, y: 0.0 },
     };
     let workflow = WorkflowRecord {
@@ -2697,6 +2938,7 @@ async fn run_from_data_node_consumes_the_seed_as_raw_output() {
         parser: None,
         text: None,
         join_node_id: None,
+        inline: None,
         position: NodePosition { x: 0.0, y: 0.0 },
     };
     let workflow = WorkflowRecord {

@@ -26,6 +26,7 @@ import { useTranslation } from "react-i18next";
 import { useCommandStore } from "../../stores/commandStore";
 import { useMiniAppStore } from "../../stores/miniappStore";
 import { useUIStore } from "../../stores/uiStore";
+import { useCreationDraftStore } from "../../stores/creationDraftStore";
 import { useWorkflowStore } from "../../stores/workflowStore";
 import type {
     MiniApp,
@@ -33,6 +34,7 @@ import type {
     PanelSize,
     WidgetLayout
 } from "../../types";
+import type { AssistantChatMessage } from "../../types/assistant";
 import type { AssistantPatch } from "../../types/assistant";
 import {
     buildMiniAppAssistantContext,
@@ -51,6 +53,13 @@ import {
 } from "../../utils/validateMiniApp";
 import { AssistantPanel } from "../Assistant";
 import { ConfirmDialog } from "../ConfirmDialog";
+import { useCreationDraftAutosave } from "../../hooks/useCreationDraftAutosave";
+import { useFinishCreationDraftTransition } from "../../hooks/useCreationDraftTransition";
+import {
+    isAssistantChatMessage,
+    isRecord,
+    toCreationPayload,
+} from "../../utils/creationDraftPayload";
 import type { DropdownOption } from "../Dropdown";
 import { HoverTooltip } from "../HoverTooltip";
 import {
@@ -193,12 +202,25 @@ function isEditableTarget(target: EventTarget | null): boolean {
 function makeOpeningDraft(
   existing: MiniApp | null,
   initialCategoryId: string | undefined,
+  draftPayload?: Record<string, unknown>,
 ): MiniApp {
   if (existing !== null) return structuredClone(existing);
   const blank = blankDraft();
-  return initialCategoryId !== undefined
-    ? { ...blank, categoryId: initialCategoryId }
+  const restored = isRecord(draftPayload?.miniApp)
+    ? (draftPayload.miniApp as unknown as MiniApp)
+    : undefined;
+  const base = restored !== undefined && Array.isArray(restored.widgets)
+    ? {
+        ...blank,
+        ...restored,
+        id: blank.id,
+        createdAt: blank.createdAt,
+        updatedAt: blank.updatedAt,
+      }
     : blank;
+  return initialCategoryId !== undefined && restored === undefined
+    ? { ...base, categoryId: initialCategoryId }
+    : base;
 }
 
 // ===========================================================================
@@ -237,6 +259,13 @@ export function MiniAppEditor(): ReactElement | null {
     target !== null && target.mode === "create"
       ? target.initialCategory
       : undefined;
+  const creationDraftId =
+    target !== null && target.mode === "create" ? target.draftId : undefined;
+  const draftPayload = useCreationDraftStore((state) =>
+    creationDraftId === undefined
+      ? undefined
+      : state.drafts[creationDraftId]?.payload,
+  );
 
   const existing = useMemo(
     () => (editorId === null ? null : miniapps.find((m) => m.id === editorId) ?? null),
@@ -268,15 +297,41 @@ export function MiniAppEditor(): ReactElement | null {
   }, [editorId, existing, setMiniappEditorTarget, setLibraryTab, setView]);
 
   const [draft, setDraft] = useState<MiniApp>(() =>
-    makeOpeningDraft(existing, initialCategoryId),
+    makeOpeningDraft(existing, initialCategoryId, draftPayload),
   );
 
   // Fingerprint of the last SAVED (or freshly opened) state. `draft` is
   // compared against it to derive `isDirty`; a successful save re-baselines it
   // so saving clears the unsaved-changes guard without leaving the editor.
   const [baseline, setBaseline] = useState<string>(() =>
-    fingerprintDraft(makeOpeningDraft(existing, initialCategoryId)),
+    fingerprintDraft(
+      makeOpeningDraft(existing, initialCategoryId, draftPayload),
+    ),
   );
+  const [assistantMessages, setAssistantMessages] = useState<
+    AssistantChatMessage[]
+  >(() => {
+    const messages = isRecord(draftPayload)
+      ? draftPayload.assistantMessages
+      : undefined;
+    return Array.isArray(messages)
+      ? messages.filter(isAssistantChatMessage)
+      : [];
+  });
+  const creationPayload = useMemo(
+    () =>
+      creationDraftId === undefined
+        ? null
+        : toCreationPayload({ miniApp: draft, assistantMessages }),
+    [assistantMessages, creationDraftId, draft],
+  );
+  useCreationDraftAutosave({
+    kind: "miniapp",
+    draftId: creationDraftId,
+    payload: creationPayload ?? {},
+    enabled: creationPayload !== null,
+  });
+  useFinishCreationDraftTransition(creationDraftId);
 
   // Which mini-app the current draft was baselined from. Keyed on the ID, NOT
   // the object identity: `existing` is derived from the `miniapps` array, so a
@@ -362,8 +417,8 @@ export function MiniAppEditor(): ReactElement | null {
   // Publish the dirty flag so `requestNavigation` can defer a sidebar click
   // into `pendingNavigation` and this view can raise the confirm.
   useEffect(() => {
-    setMiniappEditorDirty(isDirty);
-  }, [isDirty, setMiniappEditorDirty]);
+    setMiniappEditorDirty(isDirty || !editing);
+  }, [editing, isDirty, setMiniappEditorDirty]);
 
   // Leaving the editor for good must never leave a stale dirty flag behind —
   // otherwise the NEXT navigation out of an unrelated editor would be blocked.
@@ -538,8 +593,11 @@ export function MiniAppEditor(): ReactElement | null {
       return;
     }
     if (!persistDraft()) return;
+    if (creationDraftId !== undefined) {
+      useCreationDraftStore.getState().removeDraft(creationDraftId);
+    }
     Message.success(t("miniapps.editor.saved"));
-  }, [editing, draft.name, persistDraft, t]);
+  }, [creationDraftId, editing, draft.name, persistDraft, t]);
 
   const handleSaveAndClose = useCallback((): void => {
     // Same collect-metadata-first flow as `handleSave` — after the modal
@@ -550,6 +608,9 @@ export function MiniAppEditor(): ReactElement | null {
       return;
     }
     if (!persistDraft()) return;
+    if (creationDraftId !== undefined) {
+      useCreationDraftStore.getState().removeDraft(creationDraftId);
+    }
     Message.success(t("miniapps.editor.saved"));
     // The draft is clean now, so this navigates straight through the guard.
     // `setMiniappEditorDirty(false)` runs from the effect on the next render;
@@ -559,6 +620,7 @@ export function MiniAppEditor(): ReactElement | null {
     setLibraryTab("miniapps");
     setView("library");
   }, [
+    creationDraftId,
     editing,
     draft.name,
     persistDraft,
@@ -579,6 +641,9 @@ export function MiniAppEditor(): ReactElement | null {
     const action = pendingAutoSave;
     setPendingAutoSave(null);
     if (!persistDraft()) return;
+    if (creationDraftId !== undefined) {
+      useCreationDraftStore.getState().removeDraft(creationDraftId);
+    }
     Message.success(t("miniapps.editor.saved"));
     if (action === "saveAndClose") {
       // The draft is clean now, so this navigates straight through the
@@ -589,6 +654,7 @@ export function MiniAppEditor(): ReactElement | null {
       setView("library");
     }
   }, [
+    creationDraftId,
     pendingAutoSave,
     persistDraft,
     t,
@@ -1619,9 +1685,22 @@ export function MiniAppEditor(): ReactElement | null {
         open={pendingNavigation !== null}
         title={t("miniapps.editor.unsavedTitle")}
         message={t("miniapps.editor.unsavedMessage")}
-        confirmLabel={t("miniapps.editor.unsavedConfirm")}
+        confirmLabel={
+          creationDraftId === undefined
+            ? t("miniapps.editor.unsavedConfirm")
+            : t("creationDrafts.discard")
+        }
         danger
-        onConfirm={confirmPendingNavigation}
+        onConfirm={() => {
+          if (creationDraftId !== undefined) {
+            useCreationDraftStore.getState().removeDraft(creationDraftId);
+          }
+          confirmPendingNavigation();
+        }}
+        extraAction={{
+          label: t("creationDrafts.saveAndLeave"),
+          onClick: confirmPendingNavigation,
+        }}
         onCancel={cancelPendingNavigation}
       />
 
@@ -1652,6 +1731,23 @@ export function MiniAppEditor(): ReactElement | null {
           context={miniAppAssistantContext}
           title={t("assistant.title")}
           onApplyPatch={applyAssistantPatch}
+          sessionKey={
+            creationDraftId === undefined
+              ? undefined
+              : `miniapp:creation-draft:${creationDraftId}`
+          }
+          initialMessages={assistantMessages}
+          onMessagesChange={
+            creationDraftId === undefined
+              ? undefined
+              : (messages) => {
+                  setAssistantMessages((current) =>
+                    JSON.stringify(current) === JSON.stringify(messages)
+                      ? current
+                      : messages,
+                  );
+                }
+          }
       />
       {assistantApplyError !== null ? (
         <p className="assistant-panel__error" role="alert">

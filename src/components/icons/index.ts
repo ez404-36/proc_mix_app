@@ -49,6 +49,7 @@ export { SplitColumnIcon } from "./SplitColumnIcon";
 export { SplitRowIcon } from "./SplitRowIcon";
 export { StatusCheckIcon } from "./StatusCheckIcon";
 export { StatusCrossIcon } from "./StatusCrossIcon";
+export { StopIcon } from "./StopIcon";
 export { TableViewIcon } from "./TableViewIcon";
 export { TerminalIcon } from "./TerminalIcon";
 export { ThemeIcon } from "./ThemeIcon";

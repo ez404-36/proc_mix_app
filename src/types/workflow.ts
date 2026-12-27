@@ -49,6 +49,7 @@ import type { EntitySoundConfig } from "./sound";
 export type WorkflowNodeKind =
   | "start"
   | "command"
+  | "inline"
   | "condition"
   | "switch"
   | "loop"
@@ -215,6 +216,26 @@ export interface SwitchCase {
 }
 
 /**
+ * Inline script payload of an `inline` node: a script that runs through the
+ * same sandboxed executor as a library `Command`, but lives entirely inside
+ * the node — no library entry, no `commandId`. Mirrors the mini-app
+ * inline-action shape so the Workflow Assistant proposes the same contract
+ * on both targets. Mirrors the Rust `InlineScriptRecord`.
+ */
+export interface WorkflowInlineScript {
+  /** Optional display name (aggregate console header); falls back to the
+   * node's `label`, then "inline". */
+  name?: string;
+  /** Script template; `${name}` references resolve against upstream data-flow
+   * / persistent variables (no declared variables of its own). */
+  script: string;
+  /** Optional logical shell (same set as `Shell`); absent → platform default. */
+  shell?: string;
+  /** Optional working directory; `${ref}`-templated. */
+  workingDir?: string;
+}
+
+/**
  * A single node in the graph. `position` is canvas coordinates owned by
  * the visual editor (reactflow); the runner ignores it. `commandId` is
  * required for command-running kinds (`command` / `condition` / `switch` /
@@ -280,6 +301,11 @@ export interface WorkflowNode {
    * Rust `WorkflowNodeRecord.join_node_id`.
    */
   joinNodeId?: string;
+  /**
+   * Inline script payload of an `inline` node (see {@link WorkflowInlineScript}).
+   * Present only for `inline` kind; absent elsewhere.
+   */
+  inline?: WorkflowInlineScript;
   /** Canvas coordinates for the visual editor. */
   position: { x: number; y: number };
 }

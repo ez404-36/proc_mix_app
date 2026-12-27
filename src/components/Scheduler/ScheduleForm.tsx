@@ -14,6 +14,7 @@
 //   - Persist via `scheduleActions`, surfacing quota / invalid-cron errors.
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useRef } from "react";
 import type { ReactElement, ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -31,6 +32,7 @@ import type {
   ScheduleTargetKind,
   CommandVariableValues,
 } from "../../types";
+import type { AssistantChatMessage } from "../../types/assistant";
 import { isCommandVariableValues } from "../../types";
 import { getCommandName } from "../../utils/commandLabels";
 import { collectCategoriesFrom } from "../../utils/commandFilters";
@@ -77,6 +79,14 @@ import {
   type AssistantPatchApplyError,
   type ScheduleAssistantDraft,
 } from "../../utils/assistantPatches";
+import { useCreationDraftAutosave } from "../../hooks/useCreationDraftAutosave";
+import { useFinishCreationDraftTransition } from "../../hooks/useCreationDraftTransition";
+import {
+  isAssistantChatMessage,
+  isRecord,
+  toCreationPayload,
+} from "../../utils/creationDraftPayload";
+import { useCreationDraftStore } from "../../stores/creationDraftStore";
 
 interface ScheduleFormProps {
   /** The schedule being edited, or `null` to create a new one. */
@@ -87,8 +97,12 @@ interface ScheduleFormProps {
    * schedule (the stored category always wins there).
    */
   initialCategory?: string;
+  /** Crash-safe creation draft id; create mode only. */
+  draftId?: string;
   /** Leave the editor (back to the Scheduler list) — called on Save / Cancel. */
   onClose: () => void;
+  /** Reports creation/dirty state for the navigation guard. */
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 /** Default recurrence type for a brand-new schedule. */
@@ -105,7 +119,9 @@ function formatTime(iso: string): string {
 export function ScheduleForm({
   schedule,
   initialCategory,
+  draftId,
   onClose,
+  onDirtyChange,
 }: ScheduleFormProps): ReactElement {
   const { t } = useTranslation();
   const commands = useCommandStore((s) => s.commands);
@@ -167,6 +183,21 @@ export function ScheduleForm({
   const [preview, setPreview] = useState<string[]>([]);
   const [cronError, setCronError] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const draftPayload = useCreationDraftStore((state) =>
+    schedule === null && draftId !== undefined
+      ? state.drafts[draftId]?.payload
+      : undefined,
+  );
+  const [assistantMessages, setAssistantMessages] = useState<
+    AssistantChatMessage[]
+  >(() => {
+    const messages = isRecord(draftPayload)
+      ? draftPayload.assistantMessages
+      : undefined;
+    return Array.isArray(messages)
+      ? messages.filter(isAssistantChatMessage)
+      : [];
+  });
 
   // Reset the form whenever the edited schedule changes (or on mount).
   useEffect(() => {
@@ -255,6 +286,74 @@ export function ScheduleForm({
     [commands, targetKind, targetId],
   );
 
+  // Sensitive schedule variables never enter local storage: their values are
+  // destined for the OS keychain. Restore/save only non-sensitive values.
+  const draftVariableValues = useMemo((): CommandVariableValues => {
+    if (selectedCommand === undefined) return variableValues;
+    return Object.fromEntries(
+      Object.entries(variableValues).filter(
+        ([name]) =>
+          !selectedCommand.variables?.some(
+            (variable) => variable.name === name && variable.sensitive === true,
+          ),
+      ),
+    );
+  }, [selectedCommand, variableValues]);
+
+  // Autosave is armed only after the existing snapshot has been applied, so a
+  // fresh blank state can never overwrite the selected draft during mount.
+  const hasRestoredDraft = useRef(false);
+  const creationPayload = useMemo(
+    () =>
+      schedule === null && draftId !== undefined
+        ? toCreationPayload({
+            name,
+            targetKind,
+            targetId,
+            category,
+            recurrence,
+            skipIfRunning,
+            captureOutput,
+            catchUp,
+            catchUpMode,
+            useTimeout,
+            timeoutSeconds,
+            retryOnError,
+            maxRetries,
+            enabled,
+            variableValues: draftVariableValues,
+            assistantMessages,
+          })
+        : null,
+    [
+      assistantMessages,
+      category,
+      catchUp,
+      catchUpMode,
+      captureOutput,
+      draftId,
+      draftVariableValues,
+      enabled,
+      maxRetries,
+      name,
+      recurrence,
+      retryOnError,
+      schedule,
+      skipIfRunning,
+      targetId,
+      targetKind,
+      timeoutSeconds,
+      useTimeout,
+    ],
+  );
+  useCreationDraftAutosave({
+    kind: "schedule",
+    draftId,
+    payload: creationPayload ?? {},
+    enabled: creationPayload !== null && hasRestoredDraft.current,
+  });
+  useFinishCreationDraftTransition(draftId);
+
   // Seed variable values when a command target is selected (create mode), so
   // every variable starts at its default and no-default ones start blank.
   useEffect(() => {
@@ -265,6 +364,75 @@ export function ScheduleForm({
       setVariableValues({});
     }
   }, [editing, selectedCommand]);
+
+  // Restore after the variable-seeding effect above so typed draft values win
+  // over a freshly seeded default map.
+  useEffect(() => {
+    if (schedule !== null || hasRestoredDraft.current) {
+      return;
+    }
+    hasRestoredDraft.current = true;
+    if (!isRecord(draftPayload)) return;
+    if (typeof draftPayload.name === "string") setName(draftPayload.name);
+    if (
+      draftPayload.targetKind === "command" ||
+      draftPayload.targetKind === "workflow"
+    ) {
+      setTargetKind(draftPayload.targetKind);
+    }
+    if (typeof draftPayload.targetId === "string") {
+      setTargetId(draftPayload.targetId);
+    }
+    if (typeof draftPayload.category === "string") {
+      setCategory(draftPayload.category || CATEGORY_NONE_SENTINEL);
+    }
+    if (isRecord(draftPayload.recurrence)) {
+      setRecurrence(draftPayload.recurrence as unknown as Recurrence);
+    }
+    if (typeof draftPayload.skipIfRunning === "boolean") {
+      setSkipIfRunning(draftPayload.skipIfRunning);
+    }
+    if (typeof draftPayload.captureOutput === "boolean") {
+      setCaptureOutput(draftPayload.captureOutput);
+    }
+    if (typeof draftPayload.catchUp === "boolean") {
+      setCatchUp(draftPayload.catchUp);
+    }
+    if (
+      draftPayload.catchUpMode === "once" ||
+      draftPayload.catchUpMode === "all"
+    ) {
+      setCatchUpMode(draftPayload.catchUpMode);
+    }
+    if (typeof draftPayload.useTimeout === "boolean") {
+      setUseTimeout(draftPayload.useTimeout);
+    }
+    if (typeof draftPayload.timeoutSeconds === "number") {
+      setTimeoutSeconds(draftPayload.timeoutSeconds);
+    }
+    if (typeof draftPayload.retryOnError === "boolean") {
+      setRetryOnError(draftPayload.retryOnError);
+    }
+    if (typeof draftPayload.maxRetries === "number") {
+      setMaxRetries(draftPayload.maxRetries);
+    }
+    if (typeof draftPayload.enabled === "boolean") {
+      setEnabled(draftPayload.enabled);
+    }
+    if (isRecord(draftPayload.variableValues)) {
+      setVariableValues(draftPayload.variableValues as CommandVariableValues);
+    }
+    const messages = draftPayload.assistantMessages;
+    if (Array.isArray(messages)) {
+      setAssistantMessages(messages.filter(isAssistantChatMessage));
+    }
+  }, [draftPayload, schedule]);
+
+  useEffect(() => {
+    // A creation draft is always durable, but the user still gets the explicit
+    // Save-draft / Discard choice before leaving the form.
+    onDirtyChange?.(schedule === null);
+  }, [onDirtyChange, schedule]);
 
   // Live preview of the next fire times, debounced via the effect's natural
   // re-run on `activeCron`.
@@ -790,6 +958,10 @@ export function ScheduleForm({
         : await createSchedule(input);
 
     if (result.ok) {
+      if (schedule === null && draftId !== undefined) {
+        useCreationDraftStore.getState().removeDraft(draftId);
+      }
+      onDirtyChange?.(false);
       onClose();
       return;
     }
@@ -1162,6 +1334,23 @@ export function ScheduleForm({
           draftVersion={scheduleAssistantContext.draftVersion}
           context={scheduleAssistantContext}
           title={t("assistant.title")}
+          sessionKey={
+            schedule === null && draftId !== undefined
+              ? `schedule:creation-draft:${draftId}`
+              : undefined
+          }
+          initialMessages={assistantMessages}
+          onMessagesChange={
+            schedule === null && draftId !== undefined
+              ? (messages) => {
+                  setAssistantMessages((current) =>
+                    JSON.stringify(current) === JSON.stringify(messages)
+                      ? current
+                      : messages,
+                  );
+                }
+              : undefined
+          }
           onApplyPatch={applyAssistantPatch}
         />
       </ContextMenuProvider>

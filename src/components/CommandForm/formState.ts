@@ -3,6 +3,8 @@ import type {
   Command,
   Shell,
   VariableSpec,
+  OutputSchema,
+  EntitySoundConfig,
 } from "../../types";
 import type { PlatformOrUnknown } from "../../types/platform";
 import type { DropdownOption } from "../Dropdown";
@@ -11,6 +13,7 @@ import {
   getCommandName,
 } from "../../utils/commandLabels";
 import { makeRowId } from "../../utils/commandFormState";
+import { isRecord, stringArrayOrDefault } from "../../utils/creationDraftPayload";
 import type { EnvRow, FormState, VariableRow } from "../../types/commandForm";
 
 export type {
@@ -364,4 +367,131 @@ export function fingerprintForm(form: FormState): string {
     explorerPathVariable: form.explorerPathVariable,
     sound: form.sound ?? null,
   });
+}
+
+function executionTargetOrDefault(
+  value: unknown,
+  fallback: FormState["target"],
+): FormState["target"] {
+  if (!isRecord(value)) return fallback;
+  if (value.kind === "local" || value.kind === "remotePrompt") {
+    return value as FormState["target"];
+  }
+  if (value.kind === "remote" && typeof value.alias === "string") {
+    return { kind: "remote", alias: value.alias };
+  }
+  return fallback;
+}
+
+function outputSchemaOrDefault(
+  value: unknown,
+  fallback: OutputSchema | undefined,
+): OutputSchema | undefined {
+  if (!isRecord(value) || !Array.isArray(value.pipeline)) return fallback;
+  return value as unknown as OutputSchema;
+}
+
+function soundOrDefault(
+  value: unknown,
+  fallback: EntitySoundConfig | undefined,
+): EntitySoundConfig | undefined {
+  if (!isRecord(value)) return fallback;
+  return value as unknown as EntitySoundConfig;
+}
+
+/**
+ * Restore a typed command form from a crash-safe draft. Unknown or corrupt
+ * fields fall back to freshly-built defaults, so stale payload can never
+ * crash the editor or restore a shell the backend no longer understands.
+ */
+export function restoreCommandForm(
+  initial: FormState,
+  payload: unknown,
+): FormState {
+  if (!isRecord(payload)) return initial;
+  return {
+    name: typeof payload.name === "string" ? payload.name : initial.name,
+    description:
+      typeof payload.description === "string"
+        ? payload.description
+        : initial.description,
+    script: typeof payload.script === "string" ? payload.script : initial.script,
+    shell:
+      typeof payload.shell === "string" && isShell(payload.shell)
+        ? payload.shell
+        : initial.shell,
+    tags: stringArrayOrDefault(payload, "tags"),
+    category:
+      typeof payload.category === "string" ? payload.category : initial.category,
+    runAsAdmin:
+      typeof payload.runAsAdmin === "boolean"
+        ? payload.runAsAdmin
+        : initial.runAsAdmin,
+    variables: Array.isArray(payload.variables)
+      ? payload.variables.flatMap((row) => {
+          if (!isRecord(row)) return [];
+          return [{
+            rowId: makeRowId(),
+            name: typeof row.name === "string" ? row.name : "",
+            defaultValue:
+              typeof row.defaultValue === "string" ? row.defaultValue : "",
+            description:
+              typeof row.description === "string" ? row.description : "",
+            sensitive: row.sensitive === true,
+            promptAtRuntime: row.promptAtRuntime === true,
+            nameTouched: true,
+          }];
+        })
+      : initial.variables,
+    timeoutSeconds:
+      typeof payload.timeoutSeconds === "string"
+        ? payload.timeoutSeconds
+        : initial.timeoutSeconds,
+    disableHints:
+      typeof payload.disableHints === "boolean"
+        ? payload.disableHints
+        : initial.disableHints,
+    outputSchema: outputSchemaOrDefault(
+      payload.outputSchema,
+      initial.outputSchema,
+    ),
+    envRows: Array.isArray(payload.envRows)
+      ? payload.envRows.flatMap((row) => {
+          if (!isRecord(row)) return [];
+          return [{
+            rowId: makeRowId(),
+            key: typeof row.key === "string" ? row.key : "",
+            value: typeof row.value === "string" ? row.value : "",
+          }];
+        })
+      : initial.envRows,
+    workingDir:
+      typeof payload.workingDir === "string"
+        ? payload.workingDir
+        : initial.workingDir,
+    promptWorkingDir:
+      typeof payload.promptWorkingDir === "boolean"
+        ? payload.promptWorkingDir
+        : initial.promptWorkingDir,
+    target: executionTargetOrDefault(payload.target, initial.target),
+    promptSshPassword:
+      typeof payload.promptSshPassword === "boolean"
+        ? payload.promptSshPassword
+        : initial.promptSshPassword,
+    apiEnabled:
+      typeof payload.apiEnabled === "boolean"
+        ? payload.apiEnabled
+        : initial.apiEnabled,
+    apiSlug:
+      typeof payload.apiSlug === "string" ? payload.apiSlug : initial.apiSlug,
+    explorerEnabled:
+      typeof payload.explorerEnabled === "boolean"
+        ? payload.explorerEnabled
+        : initial.explorerEnabled,
+    explorerPathVariable:
+      typeof payload.explorerPathVariable === "string"
+        ? payload.explorerPathVariable
+        : initial.explorerPathVariable,
+    sound: soundOrDefault(payload.sound, initial.sound),
+  };
 }

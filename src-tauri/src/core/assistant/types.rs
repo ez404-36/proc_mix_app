@@ -105,11 +105,31 @@ pub struct AssistantGenerateRequest {
     pub object_id: Option<String>,
     pub draft_version: u32,
     pub user_message: String,
+    /// Recent stateless conversation transcript, oldest first.
+    #[serde(default)]
+    pub history: Vec<AssistantHistoryMessage>,
     #[serde(default)]
     pub attached_run_snapshot_id: Option<String>,
     /// Explicit per-request consent when the global default is off.
     #[serde(default)]
     pub run_snapshot_consent: bool,
+}
+
+/// Client-side chat transcript entry. Assistant actions/patches are excluded
+/// because only conversational context is needed and patches are revalidated
+/// from the current object context when the model proposes a new action.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssistantHistoryMessage {
+    pub role: AssistantHistoryRole,
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AssistantHistoryRole {
+    User,
+    Assistant,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

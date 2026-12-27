@@ -398,8 +398,9 @@ const MEMORY_STATUS_SCRIPTS: Record<Platform, SeedScript> = {
 };
 
 /**
- * The RAM counterpart of the CPU process log: one timestamped line per poll
- * for the process with the largest resident set, plus its RSS in GiB and PID.
+ * The RAM counterpart of the CPU process log: timestamped lines for the
+ * `${topRamCount}` largest-resident-set processes, each with its RSS in GiB and
+ * PID.
  * The same pause marker and native `pausesPollingOf` wiring used by the CPU
  * and connectivity logs control this feed, so "Log recording" pauses all
  * event-like output at once. All variants are read-only and exit 0.
@@ -408,31 +409,33 @@ const MEMORY_LOG_SCRIPTS: Record<Platform, SeedScript> = {
   linux: {
     script:
       "[ -e /tmp/procmix-systeminfo-log-pause ] && exit 0; " +
-      "set -- $(ps axo pid=,rss=,comm= --sort=-rss | head -n 1 | " +
-      "awk '{print $1, $2, $3}'); " +
-      'name=$(ps -p "$1" -o args= 2>/dev/null | awk \'{print $1}\' | awk -F/ \'{print $NF}\'); ' +
-      '[ -z "$name" ] && name="$3"; ' +
-      'rss=$(awk -v kib="$2" \'BEGIN {printf "%.1f", kib/1048576}\'); ' +
-      'echo "$(date +%H:%M:%S)  $rss GiB $name (PID $1)"',
+      'ts=$(date +%H:%M:%S); ps axo pid=,rss=,comm= --sort=-rss | head -n "${topRamCount}" | ' +
+      'while read -r pid rss comm; do ' +
+      'name=$(ps -p "$pid" -o args= 2>/dev/null | awk \'{print $1}\' | awk -F/ \'{print $NF}\'); ' +
+      '[ -z "$name" ] && name="$comm"; ' +
+      'rss=$(awk -v kib="$rss" \'BEGIN {printf "%.1f", kib/1048576}\'); ' +
+      'printf \'%s  %s GiB %s (PID %s)\\n\' "$ts" "$rss" "$name" "$pid"; done',
     shell: "bash",
   },
   macos: {
     script:
       "[ -e /tmp/procmix-systeminfo-log-pause ] && exit 0; " +
-      "set -- $(ps axo pid,rss,comm -m | tail -n +2 | head -n 1 | " +
-      "awk '{print $1, $2, $3}'); " +
-      'name=$(ps -p "$1" -o args= 2>/dev/null | awk \'{print $1}\' | awk -F/ \'{print $NF}\'); ' +
-      '[ -z "$name" ] && name="$3"; ' +
-      'rss=$(awk -v kib="$2" \'BEGIN {printf "%.1f", kib/1048576}\'); ' +
-      'echo "$(date +%H:%M:%S)  $rss GiB $name (PID $1)"',
+      'ts=$(date +%H:%M:%S); ps axo pid,rss,comm -m | tail -n +2 | head -n "${topRamCount}" | ' +
+      'while IFS=\' \' read -r pid rss comm; do ' +
+      'name=$(ps -p "$pid" -o args= 2>/dev/null | awk \'{print $1}\' | awk -F/ \'{print $NF}\'); ' +
+      '[ -z "$name" ] && name="$comm"; ' +
+      'rss=$(awk -v kib="$rss" \'BEGIN {printf "%.1f", kib/1048576}\'); ' +
+      'printf \'%s  %s GiB %s (PID %s)\\n\' "$ts" "$rss" "$name" "$pid"; done',
     shell: "zsh",
   },
   windows: {
     script:
       "if (Test-Path \"$env:TEMP\\procmix-systeminfo-log-pause\") { exit 0 }; " +
-      "$p = Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 1; " +
-      '"{0:HH:mm:ss}  {1:N1} GiB {2} (PID {3})" -f (Get-Date), ' +
-      "($p.WorkingSet64 / 1GB), $p.ProcessName, $p.Id",
+      "$ts = Get-Date -Format 'HH:mm:ss'; " +
+      "Get-Process | Sort-Object WorkingSet64 -Descending | " +
+      "Select-Object -First ${topRamCount} | ForEach-Object { " +
+      '"{0}  {1:N1} GiB {2} (PID {3})" -f $ts, ' +
+      "($_.WorkingSet64 / 1GB), $_.ProcessName, $_.Id }",
     shell: "powershell",
   },
 };
@@ -469,8 +472,8 @@ const DISK_TABLE_SCRIPTS: Record<Platform, SeedScript> = {
 };
 
 /**
- * One `HH:MM:SS  top: <process> <cpu>%` line per poll for the process log —
- * the top CPU consumer at that moment, i.e. information the CPU trend chart
+ * `${topCpuCount}` `HH:MM:SS  ...` process lines per poll for the process log —
+ * the top CPU consumers at that moment, i.e. information the CPU trend chart
  * cannot show. While the pause marker file EXISTS the script emits NOTHING
  * (an empty output is silently skipped by the log renderer) — that marker is
  * what the "Log recording" toggle below manages, so the switch really
@@ -479,9 +482,10 @@ const DISK_TABLE_SCRIPTS: Record<Platform, SeedScript> = {
  * platform only ever receives its own variant.
  */
 /**
- * One line per poll: the heaviest process RIGHT NOW — its LIVE %CPU (second
- * `top` frame; the first frame only carries since-boot averages), full
- * executable name and PID: "HH:MM:SS  99.0% yandex_browser (PID 820598)".
+ * `${topCpuCount}` lines per poll: the heaviest processes RIGHT NOW, with LIVE
+ * %CPU (the second `top` frame; the first frame only carries since-boot
+ * averages), full executable name and PID:
+ * "HH:MM:SS  99.0% yandex_browser (PID 820598)".
  *
  * The name is RESOLVED via `ps -p PID -o args=` (basename of the executable)
  * because the kernel's comm field is capped at 15 characters — raw top/ps
@@ -491,23 +495,25 @@ const DISK_TABLE_SCRIPTS: Record<Platform, SeedScript> = {
  * logs; the scripts ALWAYS exit 0.
  */
 /**
- * One line per poll: the heaviest process RIGHT NOW \u2014 instantaneous %CPU from
- * a live `top`/`ps` sample, with PID and full executable name. Emitted even
+ * `${topCpuCount}` lines per poll: the heaviest processes RIGHT NOW, with
+ * instantaneous %CPU from a live `top`/`ps` sample, PID and full executable
+ * name. Emitted even
  * when idle ("0.0% codex") so the log reads as a steady heartbeat. While the
  * pause marker exists, the script emits NOTHING (the log renderer skips
  * empty output) \u2014 the same marker the recording toggle manages.
  */
 /**
- * One line per poll: the heaviest process RIGHT NOW — instantaneous %CPU from
- * a live `top`/`ps` sample, with PID and full executable name. Emitted even
+ * `${topCpuCount}` lines per poll: the heaviest processes RIGHT NOW, with
+ * instantaneous %CPU from a live `top`/`ps` sample, PID and full executable
+ * name. Emitted even
  * when idle ("0.0% codex") so the log reads as a steady heartbeat. While the
  * pause marker exists, the script emits NOTHING (the log renderer skips
  * empty output) — the same marker the recording toggle manages.
  */
 /**
- * One line per poll: the heaviest process RIGHT NOW, with PID and full
- * executable name (resolved via `ps -p PID -o args=` because kernel comm
- * truncates at 15 characters, producing truncated names like "MainThr+").
+ * `${topCpuCount}` lines per poll: the heaviest processes RIGHT NOW, with PID
+ * and full executable name (resolved via `ps -p PID -o args=` because kernel
+ * comm truncates at 15 characters, producing truncated names like "MainThr+").
  * Emitted even when idle ("0.0% codex") so the log reads as a steady
  * heartbeat. While the pause marker exists, the script emits NOTHING (the
  * log renderer skips empty output).
@@ -519,17 +525,21 @@ const PROCESS_LOG_SCRIPTS = (
   return {
     linux: {
       script:
-        "[ -e /tmp/procmix-systeminfo-log-pause ] && exit 0; set -- $(LC_ALL=C top -bn2 -d 1 | awk '/^[[:space:]]*top -/ {n++; next} n == 2 && $1 ~ /^[0-9]+$/ {print $1, $9, $12; exit}'); name=$(ps -p \"$1\" -o args= 2>/dev/null | awk '{print $1}' | awk -F/ '{print $NF}'); [ -z \"$name\" ] && name=\"$3\"; echo \"$(date +%H:%M:%S)  $2% $name (PID $1)\"",
+        '[ -e /tmp/procmix-systeminfo-log-pause ] && exit 0; ts=$(date +%H:%M:%S); LC_ALL=C top -bn2 -d 1 | awk \'/^[[:space:]]*top -/ {n++; next} n == 2 && $1 ~ /^[0-9]+$/ {print $1, $9, $12}\' | head -n "${topCpuCount}" | while read -r pid cpu comm; do name=$(ps -p "$pid" -o args= 2>/dev/null | awk \'{print $1}\' | awk -F/ \'{print $NF}\'); [ -z "$name" ] && name="$comm"; printf \'%s  %s%% %s (PID %s)\\n\' "$ts" "$cpu" "$name" "$pid"; done',
       shell: "bash",
     },
     macos: {
       script:
-        "[ -e /tmp/procmix-systeminfo-log-pause ] && exit 0; set -- $(ps axo pid,pcpu,comm -r | tail -n +2 | head -n 1 | awk '{print $1, $2, $3}'); name=$(ps -p \"$3\" -o args= 2>/dev/null | awk '{print $1}' | awk -F/ '{print $NF}'); [ -z \"$name\" ] && name=\"$2\"; echo \"$(date +%H:%M:%S)  $1% $name (PID $3)\"",
+        '[ -e /tmp/procmix-systeminfo-log-pause ] && exit 0; ts=$(date +%H:%M:%S); ps axo pid,pcpu,comm -r | tail -n +2 | head -n "${topCpuCount}" | while IFS=\' \' read -r pid cpu comm; do name=$(ps -p "$pid" -o args= 2>/dev/null | awk \'{print $1}\' | awk -F/ \'{print $NF}\'); [ -z "$name" ] && name="$comm"; printf \'%s  %s%% %s (PID %s)\\n\' "$ts" "$cpu" "$name" "$pid"; done',
       shell: "zsh",
     },
     windows: {
       script:
-        "if (Test-Path \"$env:TEMP\\procmix-systeminfo-log-pause\") { exit 0 }; $p = Get-Process | Sort-Object CPU -Descending | Select-Object -First 1; \"{0:HH:mm:ss}  leader: {1} ({2:N0}s cpu, PID {3})\" -f (Get-Date), $p.ProcessName, $p.CPU, $p.Id",
+        'if (Test-Path "$env:TEMP\\procmix-systeminfo-log-pause") { exit 0 }; ' +
+        "$ts = Get-Date -Format 'HH:mm:ss'; " +
+        "Get-Process | Sort-Object CPU -Descending | Select-Object -First ${topCpuCount} | " +
+        'ForEach-Object { "{0}  leader: {1} ({2:N0}s cpu, PID {3})" -f ' +
+        "$ts, $_.ProcessName, $_.CPU, $_.Id }",
       shell: "powershell",
     },
   };
@@ -724,6 +734,39 @@ function buildSystemInfoSeed(
   const logStatus = LOG_TOGGLE_STATUS_SCRIPTS[platform];
   const logResume = LOG_RESUME_SCRIPTS[platform];
   const logPause = LOG_PAUSE_SCRIPTS[platform];
+  // Each process feed gets its own self-storing count variable, so CPU and
+  // RAM can show different depths independently (and validation does not
+  // treat the two controls as duplicate value names).
+  const topProcessCountOptions = [
+    { value: "3", label: L("Top 3", "Топ-3") },
+    { value: "5", label: L("Top 5", "Топ-5") },
+    { value: "10", label: L("Top 10", "Топ-10") },
+  ];
+  const topProcessCountSelect = (
+    name: string,
+    label: string,
+    layout: WidgetLayout,
+  ): MiniAppWidget => ({
+    id: makeWidgetId(),
+    kind: "select",
+    layout,
+    label,
+    name,
+    defaultValue: "3",
+    options: topProcessCountOptions,
+  });
+  const cpuTopCountWidget = topProcessCountSelect(
+    "topCpuCount",
+    L("Top processes by CPU", "Топ процессов CPU"),
+    // The raw canvas keeps these controls out of the legacy stacked layout;
+    // the tab layouts below place them beside their corresponding feeds.
+    { x: 16, y: 848, w: 368, h: 48 },
+  );
+  const ramTopCountWidget = topProcessCountSelect(
+    "topRamCount",
+    L("Top processes by RAM", "Топ процессов RAM"),
+    { x: 16, y: 904, w: 368, h: 48 },
+  );
   // The readings-log widget is constructed FIRST so the toggle below can
   // wire `pausesPollingOf` to its concrete id.
   const netGapLogWidget: MiniAppWidget = {
@@ -749,8 +792,8 @@ function buildSystemInfoSeed(
     kind: "log-viewer",
     layout: { x: 16, y: 408, w: 368, h: 120 },
     label: L("Top process log", "Топ-процесс по CPU"),
-    // Each poll appends one timestamped `HH:MM:SS  top: <process> <cpu>%`
-    // line. TWO layers of pause control work together: the toggle below
+    // Each poll appends `${topCpuCount}` timestamped process lines. TWO layers
+    // of pause control work together: the toggle below
     // natively pauses this widget's polling while it is OFF
     // (`pausesPollingOf`), and the script ALSO honours the marker file the
     // toggle writes — belt and suspenders, and the marker is what keeps the
@@ -769,9 +812,10 @@ function buildSystemInfoSeed(
     kind: "log-viewer",
     layout: { x: 16, y: 536, w: 368, h: 120 },
     label: L("Top process by memory", "Топ-процесс по памяти"),
-    // One line per poll for the largest resident process. The same pause
-    // marker and native toggle wiring govern it, the CPU process log, and
-    // the connectivity log, so one switch controls all event-like feeds.
+    // `${topRamCount}` lines per poll for the largest resident processes. The
+    // same pause marker and native toggle wiring govern it, the CPU process
+    // log, and the connectivity log, so one switch controls all event-like
+    // feeds.
     source: {
       kind: "inline",
       script: memoryLog.script,
@@ -869,6 +913,7 @@ function buildSystemInfoSeed(
         ),
       },
     },
+    ramTopCountWidget,
     {
       id: makeWidgetId(),
       kind: "gauge",
@@ -988,6 +1033,7 @@ function buildSystemInfoSeed(
       defaultValue: 80,
       unit: "%",
     },
+    cpuTopCountWidget,
     {
       id: makeWidgetId(),
       kind: "text",
@@ -1112,6 +1158,7 @@ function buildSystemInfoSeed(
       L("CPU load trend", "Тренд загрузки CPU"),
       L("Top process log", "Топ-процесс по CPU"),
       L("Alert threshold", "Порог оповещения"),
+      L("Top processes by CPU", "Топ процессов CPU"),
       "Threshold hint",
     ],
     cpuTabId,
@@ -1119,6 +1166,7 @@ function buildSystemInfoSeed(
   assignTab(
     [
       L("Memory load", "Загрузка RAM"),
+      L("Top processes by RAM", "Топ процессов RAM"),
       L("Memory used", "Занято памяти"),
       L("Memory used trend", "Тренд занятой памяти"),
       L("Top process by memory", "Топ-процесс по памяти"),
@@ -1191,15 +1239,23 @@ function buildSystemInfoSeed(
         layout: { x: 16, y: 144, w: 176, h: 48 },
       },
       {
+        label: L("Top processes by CPU", "Топ процессов CPU"),
+        layout: { x: 200, y: 144, w: 184, h: 48 },
+      },
+      {
         label: "Threshold hint",
         layout: { x: 200, y: 144, w: 184, h: 48 },
       },
       {
+        label: L("Top processes by CPU", "Топ процессов CPU"),
+        layout: { x: 16, y: 200, w: 368, h: 48 },
+      },
+      {
         label: L("Top process log", "Топ-процесс по CPU"),
-        layout: { x: 16, y: 200, w: 368, h: 120 },
+        layout: { x: 16, y: 256, w: 368, h: 120 },
       },
     ],
-    { w: 400, h: 336 },
+    { w: 400, h: 392 },
   );
   assignLayouts(
     ramTabId,
@@ -1213,15 +1269,19 @@ function buildSystemInfoSeed(
         layout: { x: 136, y: 16, w: 128, h: 64 },
       },
       {
+        label: L("Top processes by RAM", "Топ процессов RAM"),
+        layout: { x: 16, y: 152, w: 368, h: 48 },
+      },
+      {
         label: L("Memory used trend", "Тренд занятой памяти"),
         layout: { x: 16, y: 88, w: 368, h: 64 },
       },
       {
         label: L("Top process by memory", "Топ-процесс по памяти"),
-        layout: { x: 16, y: 152, w: 368, h: 120 },
+        layout: { x: 16, y: 208, w: 368, h: 120 },
       },
     ],
-    { w: 400, h: 288 },
+    { w: 400, h: 344 },
   );
   assignLayouts(
     networkTabId,
@@ -1272,7 +1332,7 @@ function buildSystemInfoSeed(
     // Panel layout: 400 wide fits the default runner window's content area
     // (480 minus padding). This shared size is only the fallback for a
     // legacy/no-tabs render; every shipped tab carries its compact size.
-    panelSize: { w: 400, h: 856 },
+    panelSize: { w: 400, h: 968 },
   };
 }
 

@@ -170,6 +170,8 @@ interface EditorDraftState {
    * the SAME target preserves; a switch to a DIFFERENT target re-hydrates.
    */
   targetId: string | null;
+  /** Creation draft attached when targetId is null; null for existing edits. */
+  targetDraftId: string | null;
   /** Whether a draft is currently loaded. `false` before first hydration. */
   hydrated: boolean;
   nodes: WorkflowFlowNode[];
@@ -199,6 +201,8 @@ interface EditorDraftState {
 
   /** Replace the whole draft for a navigation target. Resets history + baseline. */
   hydrate: (targetId: string | null, draft: EditorDraft) => void;
+  /** Associate a hydration with a crash-safe creation draft. */
+  setTargetDraftId: (id: string | null) => void;
   setNodes: (arg: SetterArg<WorkflowFlowNode[]>) => void;
   setEdges: (arg: SetterArg<WorkflowFlowEdge[]>) => void;
   setMeta: (meta: WorkflowMeta) => void;
@@ -262,6 +266,7 @@ function snapshotOf(state: {
 
 export const useEditorDraftStore = create<EditorDraftState>()((set, get) => ({
   targetId: null,
+  targetDraftId: null,
   hydrated: false,
   nodes: [],
   edges: [],
@@ -276,6 +281,7 @@ export const useEditorDraftStore = create<EditorDraftState>()((set, get) => ({
   hydrate: (targetId, draft) =>
     set({
       targetId,
+      targetDraftId: null,
       hydrated: true,
       nodes: draft.nodes,
       edges: draft.edges,
@@ -294,6 +300,8 @@ export const useEditorDraftStore = create<EditorDraftState>()((set, get) => ({
       lastSavedAt: draft.lastSavedAt,
     }),
 
+  setTargetDraftId: (id) => set({ targetDraftId: id }),
+
   setNodes: (arg) => set((state) => ({ nodes: resolveSetter(arg, state.nodes) })),
   setEdges: (arg) => set((state) => ({ edges: resolveSetter(arg, state.edges) })),
   setMeta: (meta) => set({ meta }),
@@ -303,6 +311,7 @@ export const useEditorDraftStore = create<EditorDraftState>()((set, get) => ({
   reset: (targetId, draft) =>
     set({
       targetId,
+      targetDraftId: null,
       hydrated: true,
       nodes: draft.nodes,
       edges: draft.edges,

@@ -27,6 +27,7 @@ import type {
   WorkflowCondition,
   WorkflowEdge,
   WorkflowEdgeBranch,
+  WorkflowInlineScript,
   WorkflowNode,
   WorkflowNodeKind,
 } from "../types";
@@ -67,6 +68,8 @@ export type WorkflowNodeData = {
   text?: string;
   /** Bound join barrier for a `parallel` (fork) node (see WorkflowNode). */
   joinNodeId?: string;
+  /** Inline script payload of an `inline` node (see WorkflowNode). */
+  inline?: WorkflowInlineScript;
   /**
    * Editor-only WIRED branch count for a `parallel` (fork) node — the number
    * of slots needed to cover its highest wired `branch:<n>` edge (i.e.
@@ -128,6 +131,7 @@ function nodeToFlowNode(node: WorkflowNode): WorkflowFlowNode {
       parser: node.parser,
       text: node.text,
       joinNodeId: node.joinNodeId,
+      inline: node.inline,
     },
   };
 }
@@ -222,6 +226,7 @@ function flowNodeToNode(node: WorkflowFlowNode): WorkflowNode {
     parser: node.data.parser,
     text: node.data.text,
     joinNodeId: node.data.joinNodeId,
+    inline: node.data.inline,
     position: { x: node.position.x, y: node.position.y },
   };
 }

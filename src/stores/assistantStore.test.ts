@@ -124,6 +124,30 @@ describe("assistantStore", () => {
     });
   });
 
+  it("sends bounded prior transcript with stateless provider requests", async () => {
+    useAssistantStore.getState().startSession("command", "command-1", 1);
+    generateAssistantResponse.mockResolvedValueOnce({
+      messageId: "assistant-1",
+      text: "First answer",
+      warnings: [],
+    });
+    await useAssistantStore.getState().sendMessage(context, "First question");
+    generateAssistantResponse.mockResolvedValueOnce({
+      messageId: "assistant-2",
+      text: "Second answer",
+      warnings: [],
+    });
+
+    await useAssistantStore.getState().sendMessage(context, "Second question");
+
+    const request = generateAssistantResponse.mock.calls[1]?.[0];
+    expect(request?.userMessage).toBe("Second question");
+    expect(request?.history).toEqual([
+      { role: "user", text: "First question" },
+      { role: "assistant", text: "First answer" },
+    ]);
+  });
+
   it("retries the failed prompt without duplicating its message", async () => {
     useAssistantStore.getState().startSession("command", "command-1", 1);
     generateAssistantResponse.mockRejectedValueOnce("ASSISTANT_TIMEOUT");
@@ -192,6 +216,34 @@ describe("assistantStore", () => {
     expect(useAssistantStore.getState().session?.error).toEqual({
       kind: "contract",
       issue: "path",
+    });
+  });
+
+  it("attaches the backend raw excerpt to contract failures", async () => {
+    useAssistantStore.getState().startSession("command", "command-1", 1);
+    generateAssistantResponse.mockRejectedValueOnce(
+      "ASSISTANT_INVALID_RESPONSE: Operation | raw: {\"op\":\"nope\"}",
+    );
+    await useAssistantStore.getState().sendMessage(context, "Help");
+
+    expect(useAssistantStore.getState().session?.error).toEqual({
+      kind: "contract",
+      issue: "operation",
+      reason: "{\"op\":\"nope\"}",
+    });
+  });
+
+  it("surfaces parse failures with the model output instead of a bare code", async () => {
+    useAssistantStore.getState().startSession("command", "command-1", 1);
+    generateAssistantResponse.mockRejectedValueOnce(
+      "ASSISTANT_INVALID_RESPONSE: patch arguments parse failed: missing field `summary` | raw: {\"operations\":[]}",
+    );
+    await useAssistantStore.getState().sendMessage(context, "Help");
+
+    expect(useAssistantStore.getState().session?.error).toEqual({
+      kind: "invalidResponse",
+      reason:
+        "patch arguments parse failed: missing field `summary` — raw: {\"operations\":[]}",
     });
   });
 

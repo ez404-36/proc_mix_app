@@ -2269,17 +2269,17 @@ body.is-editor-fullscreen .output-panel {
 }
 
 .run-assistant__composer-field.is-generating textarea {
-  padding-right: 74px;
+  padding-right: 80px;
 }
 
-.run-assistant__composer-field .run-assistant__cancel,
+.run-assistant__composer-field .run-assistant__stop,
 .run-assistant__composer-field .run-assistant__send {
   position: absolute;
   bottom: 5px;
+  right: 5px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
   height: 24px;
   padding: 0;
   border: none;
@@ -2287,18 +2287,25 @@ body.is-editor-fullscreen .output-panel {
   cursor: pointer;
 }
 
-.run-assistant__composer-field .run-assistant__cancel {
-  right: 33px;
-  color: var(--color-text-muted);
-}
-
 .run-assistant__composer-field .run-assistant__send {
-  right: 5px;
+  width: 24px;
   color: var(--color-text-inverse, #fff);
 }
 
-.run-assistant__composer-field .run-assistant__cancel:hover:not(:disabled) {
-  color: var(--color-text);
+.run-assistant__composer-field .run-assistant__stop {
+  gap: 4px;
+  padding: 0 8px;
+  border: 1px solid var(--color-danger);
+  border-radius: 999px;
+  color: var(--color-danger);
+  font-size: 12px;
+  line-height: 1;
+}
+
+.run-assistant__composer-field .run-assistant__stop:hover:not(:disabled),
+.run-assistant__composer-field .run-assistant__stop:focus-visible {
+  background: var(--color-danger);
+  color: var(--color-text-inverse, #fff);
 }
 
 .run-assistant__composer-field .run-assistant__send:hover:not(:disabled) {
@@ -3083,6 +3090,21 @@ body.is-editor-fullscreen .output-panel {
 .command-editor-view__assistant .assistant-panel--embedded.assistant-panel--collapsed {
   flex: 0 0 44px;
   width: 44px;
+}
+
+.command-editor-view__loading-spinner {
+  display: inline-flex;
+  width: 16px;
+  height: 16px;
+  margin-bottom: 8px;
+  color: var(--color-primary);
+  animation: output-panel-spin 0.9s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .command-editor-view__loading-spinner {
+    animation: none;
+  }
 }
 
 .command-editor-view .command-form {
@@ -6308,6 +6330,10 @@ input[type="number"]::-webkit-inner-spin-button {
   border-color: var(--color-accent);
 }
 
+.wf-node--inline {
+  border-color: var(--app-color-run);
+}
+
 .wf-node--parallel {
   border-color: var(--app-color-run);
   /* Anchor the absolutely-positioned branch captions (and the output handles)
@@ -6984,6 +7010,82 @@ input[type="number"]::-webkit-inner-spin-button {
 
 .command-form--confirm > .command-form__title {
   padding: 20px 20px 0;
+}
+
+/* ---- Creation draft resume dialog --------------------------------------- */
+/* Same modal construction as ConfirmDialog, with a compact reverse-chronological
+   list so several interrupted drafts remain discoverable. */
+.creation-drafts {
+  width: min(500px, calc(100% - 32px));
+}
+
+.creation-drafts__list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 12px 0 0;
+  padding: 0 12px;
+  max-height: 280px;
+  overflow: auto;
+}
+
+.creation-drafts__item {
+  width: 100%;
+  justify-content: flex-start;
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  text-align: left;
+}
+
+.creation-drafts__item:hover {
+  background: var(--color-bg);
+  border-color: var(--color-border);
+}
+
+.creation-drafts__item-title {
+  color: var(--color-text);
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.creation-draft-transition {
+  position: fixed;
+  inset: 0;
+  z-index: 1250;
+  display: grid;
+  place-items: center;
+  background: rgba(15, 23, 42, 0.36);
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
+}
+
+.creation-draft-transition__card {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  padding: 12px 18px;
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  box-shadow: var(--shadow-md);
+  font-size: 14px;
+}
+
+.creation-draft-transition__spinner {
+  display: inline-flex;
+  width: 16px;
+  height: 16px;
+  color: var(--color-primary);
+  animation: output-panel-spin 0.9s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .creation-draft-transition__spinner {
+    animation: none;
+  }
 }
 
 .command-form__message {
@@ -12777,27 +12879,73 @@ input[type="number"]::-webkit-inner-spin-button {
   gap: 8px;
 }
 .assistant-panel__error-row .assistant-panel__error { margin: 0; }
+.assistant-panel__error-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+.assistant-panel__error-details { margin: 0; }
+.assistant-panel__error-details summary {
+  cursor: pointer;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  user-select: none;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.assistant-panel__error-details summary::-webkit-details-marker {
+  display: none;
+}
+.assistant-panel__error-raw {
+  margin: 4px 0 0;
+  padding: 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--color-text-muted);
+  max-height: 140px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
 .assistant-panel__composer { display:flex; flex-direction:column; padding:12px; border-top:1px solid var(--color-border); }
 .assistant-panel__composer-field { position:relative; }
 .assistant-panel__composer-field textarea { display:block; width:100%; min-height:36px; max-height:160px; padding-right:44px; overflow-y:auto; resize:none; }
-.assistant-panel__composer-field.is-generating textarea { padding-right:74px; }
-.assistant-panel__composer-field .assistant-panel__cancel,
+.assistant-panel__composer-field.is-generating textarea { padding-right:80px; }
+.assistant-panel__composer-field .assistant-panel__stop,
 .assistant-panel__composer-field .assistant-panel__send {
   position:absolute;
   bottom:5px;
+  right:5px;
   display:inline-flex;
   align-items:center;
   justify-content:center;
-  width:24px;
   height:24px;
   padding:0;
   border:none;
   background:transparent;
   cursor:pointer;
 }
-.assistant-panel__composer-field .assistant-panel__cancel { right:33px; color:var(--color-text-muted); }
-.assistant-panel__composer-field .assistant-panel__send { right:5px; color:var(--color-text-inverse, #fff); }
-.assistant-panel__composer-field .assistant-panel__cancel:hover:not(:disabled) { color:var(--color-text); }
+.assistant-panel__composer-field .assistant-panel__send { width:24px; color:var(--color-text-inverse, #fff); }
+.assistant-panel__composer-field .assistant-panel__stop {
+  gap:4px;
+  padding:0 8px;
+  border:1px solid var(--color-danger);
+  border-radius:999px;
+  color:var(--color-danger);
+  font-size:12px;
+  line-height:1;
+}
+.assistant-panel__composer-field .assistant-panel__stop:hover:not(:disabled),
+.assistant-panel__composer-field .assistant-panel__stop:focus-visible {
+  background:var(--color-danger);
+  color:var(--color-text-inverse, #fff);
+}
 .assistant-panel__composer-field .assistant-panel__send:hover:not(:disabled) {
   border: 1px solid var(--color-primary);
   border-radius: 999px;

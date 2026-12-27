@@ -120,6 +120,8 @@ export function isCommandVariableValues(
 export interface ScheduleEditorTarget {
   mode: "create" | "edit";
   scheduleId: string | null;
+  /** Crash-safe creation draft id; create mode only. */
+  draftId?: string;
   /**
    * Pre-fill the Category field when entering create mode from the
    * by-category Library view ("+ Создать" flow with a specific category

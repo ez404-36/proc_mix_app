@@ -79,6 +79,7 @@ const PALETTE_NODES: ReadonlyArray<{
   place: "append" | "fixed";
 }> = [
   { kind: "command", place: "append" },
+  { kind: "inline", place: "append" },
   { kind: "condition", place: "fixed" },
   { kind: "switch", place: "fixed" },
   { kind: "loop", place: "fixed" },
@@ -112,7 +113,10 @@ import { useCanvasNodeCommands } from "./useCanvasNodeCommands";
 import { useCanvasModals } from "./useCanvasModals";
 import { useEditorFullscreen } from "./useEditorFullscreen";
 import { AssistantPanel } from "../Assistant";
+import { useCreationDraftAutosave } from "../../hooks/useCreationDraftAutosave";
+import { useFinishCreationDraftTransition } from "../../hooks/useCreationDraftTransition";
 import type { AssistantPatch } from "../../types/assistant";
+import type { AssistantChatMessage } from "../../types/assistant";
 import {
   buildWorkflowAssistantContext,
   createAssistantDraftVersion,
@@ -121,10 +125,18 @@ import {
   applyAssistantPatchToWorkflowDraft,
   type AssistantPatchApplyError,
 } from "../../utils/assistantPatches";
+import {
+  isAssistantChatMessage,
+  isRecord,
+  toCreationPayload,
+} from "../../utils/creationDraftPayload";
+import { useCreationDraftStore } from "../../stores/creationDraftStore";
 
 interface WorkflowCanvasProps {
   /** Existing workflow id to edit, or `null` to start a new graph. */
   workflowId: string | null;
+  /** Crash-safe creation draft id; null when editing a saved workflow. */
+  creationDraftId?: string | null;
 }
 
 interface WorkflowControlsProps {
@@ -194,7 +206,13 @@ function WorkflowControls({
   );
 }
 
-function InnerCanvas({ workflowId }: WorkflowCanvasProps): ReactElement {
+function InnerCanvas({
+  workflowId,
+  creationDraftId: creationDraftIdProp,
+}: WorkflowCanvasProps): ReactElement {
+  // The editor always passes its persisted preference field, which uses `null`
+  // for an existing workflow. Normalize it once to the hook's `undefined`.
+  const creationDraftId = creationDraftIdProp ?? undefined;
   const { t } = useTranslation();
   const allCommands = useCommandStore((s) => s.commands);
   const workflows = useWorkflowStore((s) => s.workflows);
@@ -202,6 +220,16 @@ function InnerCanvas({ workflowId }: WorkflowCanvasProps): ReactElement {
   const setView = useUIStore((s) => s.setView);
   const setCommandEditorTarget = useUIStore((s) => s.setCommandEditorTarget);
   const setCommandEditorDirty = useUIStore((s) => s.setCommandEditorDirty);
+  const setWorkflowEditorDirty = useUIStore((s) => s.setWorkflowEditorDirty);
+  const pendingNavigation = useUIStore((s) => s.pendingNavigation);
+  const confirmPendingNavigation = useUIStore(
+    (s) => s.confirmPendingNavigation,
+  );
+  const cancelPendingNavigation = useUIStore((s) => s.cancelPendingNavigation);
+  const removeCreationDraft = useCreationDraftStore((s) => s.removeDraft);
+  const setEditorWorkflowDraftId = useUIStore(
+    (s) => s.setEditorWorkflowDraftId,
+  );
 
   // The working draft lives in the editor-draft store (not local state) so it
   // survives the editor unmounting when the user navigates to another menu
@@ -219,6 +247,9 @@ function InnerCanvas({ workflowId }: WorkflowCanvasProps): ReactElement {
   const setSelectedNodeId = useEditorDraftStore((s) => s.setSelectedNodeId);
   const hydrate = useEditorDraftStore((s) => s.hydrate);
   const reset = useEditorDraftStore((s) => s.reset);
+  const setTargetDraftId = useEditorDraftStore((s) => s.setTargetDraftId);
+  const isHydrated = useEditorDraftStore((s) => s.hydrated);
+  const hydratedTargetDraftId = useEditorDraftStore((s) => s.targetDraftId);
   // Undo/redo history + dirty tracking (action-grained; see `pushHistory`).
   const pushHistory = useEditorDraftStore((s) => s.pushHistory);
   const captureSnapshot = useEditorDraftStore((s) => s.captureSnapshot);
@@ -233,6 +264,11 @@ function InnerCanvas({ workflowId }: WorkflowCanvasProps): ReactElement {
     () => isDraftDirty({ nodes, edges, meta, baseline }),
     [nodes, edges, meta, baseline],
   );
+  useEffect(() => {
+    // New workflow creation is draft-backed, so leaving always offers the
+    // explicit Save-draft / Discard choice even before the canvas is edited.
+    setWorkflowEditorDirty(isDirty || creationDraftId !== undefined);
+  }, [creationDraftId, isDirty, setWorkflowEditorDirty]);
   const workflowAssistantContext = useMemo(
     () =>
       buildWorkflowAssistantContext(
@@ -244,6 +280,28 @@ function InnerCanvas({ workflowId }: WorkflowCanvasProps): ReactElement {
   const [assistantApplyError, setAssistantApplyError] = useState<
     AssistantPatchApplyError | null
   >(null);
+  const [assistantMessages, setAssistantMessages] = useState<
+    AssistantChatMessage[]
+  >(() => {
+    const payload =
+      creationDraftId === undefined
+        ? undefined
+        : useCreationDraftStore.getState().drafts[creationDraftId]?.payload;
+    const messages = isRecord(payload) ? payload.assistantMessages : undefined;
+    return Array.isArray(messages)
+      ? messages.filter(isAssistantChatMessage)
+      : [];
+  });
+  const handleAssistantMessagesChange = useCallback(
+    (messages: AssistantChatMessage[]) => {
+      setAssistantMessages((current) =>
+        JSON.stringify(current) === JSON.stringify(messages)
+          ? current
+          : messages,
+      );
+    },
+    [],
+  );
   const applyAssistantPatch = useCallback(
     (
       patch: AssistantPatch,
@@ -535,7 +593,13 @@ function InnerCanvas({ workflowId }: WorkflowCanvasProps): ReactElement {
       id: makeGraphId("node"),
       type: kind,
       position,
-      data: { kind, commandId },
+      data: {
+        kind,
+        commandId,
+        // An `inline` node starts with an empty script payload so the
+        // inspector edits it in place; every other kind omits the field.
+        inline: kind === "inline" ? { script: "" } : undefined,
+      },
     }),
     [],
   );
@@ -667,6 +731,7 @@ function InnerCanvas({ workflowId }: WorkflowCanvasProps): ReactElement {
       setMetaModalOpen,
       appendNodeToTail,
       onSaved: () => setView("library"),
+      creationDraftId,
       t,
     });
 
@@ -691,20 +756,77 @@ function InnerCanvas({ workflowId }: WorkflowCanvasProps): ReactElement {
   // `buildDraftForTarget`.
   useEffect(() => {
     const { hydrated, targetId } = useEditorDraftStore.getState();
-    if (hydrated && targetId === workflowId) {
+    if (
+      hydrated &&
+      targetId === workflowId &&
+      useEditorDraftStore.getState().targetDraftId === (creationDraftId ?? null)
+    ) {
       // Same target remount: preserve the existing draft (including unsaved
       // edits). Reset only the transient highlighting.
       setActiveRunId(null);
       return;
     }
-    hydrate(workflowId, buildDraftForTarget(workflowId, workflows));
+    let draft = buildDraftForTarget(workflowId, workflows);
+    if (workflowId === null && creationDraftId !== undefined) {
+      const payload =
+        useCreationDraftStore.getState().drafts[creationDraftId]?.payload;
+      if (isRecord(payload)) {
+        const draftNodes = payload.nodes;
+        const draftEdges = payload.edges;
+        const draftMeta = payload.meta;
+        if (
+          Array.isArray(draftNodes) &&
+          Array.isArray(draftEdges) &&
+          isRecord(draftMeta)
+        ) {
+          draft = {
+            ...draft,
+            nodes: draftNodes as unknown as typeof draft.nodes,
+            edges: draftEdges as unknown as typeof draft.edges,
+            meta: draftMeta as unknown as typeof draft.meta,
+          };
+        }
+      }
+    }
+    hydrate(workflowId, draft);
+    setTargetDraftId(creationDraftId ?? null);
     setActiveRunId(null);
     // `workflows` intentionally excluded: re-hydrating on every store write
     // (e.g. our own save) would clobber in-progress canvas edits. We only
     // reload when the navigation target id changes. `buildDraftForTarget`
     // reads the latest `workflows` at call time regardless.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [workflowId, hydrate]);
+  }, [workflowId, creationDraftId, hydrate, setTargetDraftId]);
+
+  const workflowCreationPayload = useMemo(
+    () =>
+      creationDraftId === undefined ||
+      !isHydrated ||
+      hydratedTargetDraftId !== creationDraftId
+        ? null
+        : toCreationPayload({
+            nodes,
+            edges,
+            meta,
+            assistantMessages,
+          }),
+    [
+      assistantMessages,
+      creationDraftId,
+      edges,
+      hydratedTargetDraftId,
+      isHydrated,
+      meta,
+      nodes,
+    ],
+  );
+  useCreationDraftAutosave({
+    kind: "workflow",
+    draftId: creationDraftId,
+    payload: workflowCreationPayload ?? {},
+    enabled: workflowCreationPayload !== null,
+  });
+  useFinishCreationDraftTransition(creationDraftId);
 
   // Keep every `parallel` fork's editor-only `data.parallelBranchCount` in
   // sync with the live edges after ANY edge mutation (connect, click-delete,
@@ -918,8 +1040,12 @@ function InnerCanvas({ workflowId }: WorkflowCanvasProps): ReactElement {
   // Leave the editor for the workflow list. A bare navigate; the dirty guard
   // (in the modals hook) decides whether to confirm first.
   const leaveEditor = useCallback((): void => {
+    if (creationDraftId !== undefined) {
+      setEditorWorkflowDraftId(null);
+      setWorkflowEditorDirty(false);
+    }
     setView("library");
-  }, [setView]);
+  }, [creationDraftId, setEditorWorkflowDraftId, setWorkflowEditorDirty, setView]);
 
   // The two destructive confirm-dialog state machines (clear/cancel + the
   // unsaved-changes Close guard). The hook owns the open flags; the actual
@@ -934,7 +1060,7 @@ function InnerCanvas({ workflowId }: WorkflowCanvasProps): ReactElement {
     closeCloseConfirm,
     confirmDiscardAndClose,
   } = useCanvasModals({
-    isDirty,
+    isDirty: isDirty || creationDraftId !== undefined,
     onClearConfirmed: clearCanvas,
     onLeaveEditor: leaveEditor,
   });
@@ -1261,10 +1387,49 @@ function InnerCanvas({ workflowId }: WorkflowCanvasProps): ReactElement {
         open={closeConfirmOpen}
         title={t("editor.closeConfirmTitle")}
         message={t("editor.closeConfirm")}
-        confirmLabel={t("editor.discard")}
+        confirmLabel={
+          creationDraftId === undefined
+            ? t("editor.discard")
+            : t("creationDrafts.discard")
+        }
         danger
-        onConfirm={confirmDiscardAndClose}
+        onConfirm={() => {
+          if (creationDraftId !== undefined) {
+            removeCreationDraft(creationDraftId);
+          }
+          confirmDiscardAndClose();
+        }}
+        extraAction={{
+          label: t("creationDrafts.saveAndLeave"),
+          onClick: () => {
+            closeCloseConfirm();
+            leaveEditor();
+          },
+        }}
         onCancel={closeCloseConfirm}
+      />
+
+      <ConfirmDialog
+        open={pendingNavigation !== null}
+        title={t("editor.closeConfirmTitle")}
+        message={t("editor.closeConfirm")}
+        confirmLabel={
+          creationDraftId === undefined
+            ? t("editor.discard")
+            : t("creationDrafts.discard")
+        }
+        danger
+        onConfirm={() => {
+          if (creationDraftId !== undefined) {
+            removeCreationDraft(creationDraftId);
+          }
+          confirmPendingNavigation();
+        }}
+        extraAction={{
+          label: t("creationDrafts.saveAndLeave"),
+          onClick: confirmPendingNavigation,
+        }}
+        onCancel={cancelPendingNavigation}
       />
 
       <CommandView
@@ -1296,6 +1461,17 @@ function InnerCanvas({ workflowId }: WorkflowCanvasProps): ReactElement {
           title={headerTitle}
           onApplyPatch={applyAssistantPatch}
           variant="embedded"
+          sessionKey={
+            creationDraftId === undefined
+              ? undefined
+              : `workflow:creation-draft:${creationDraftId}`
+          }
+          initialMessages={assistantMessages}
+          onMessagesChange={
+            creationDraftId === undefined
+              ? undefined
+              : handleAssistantMessagesChange
+          }
         />
         {assistantApplyError !== null ? (
           <p className="assistant-panel__error" role="alert">

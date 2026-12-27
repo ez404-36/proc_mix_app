@@ -131,9 +131,15 @@ pub struct OutputPipelineStepRecord {
     /// `"fixedWidthAuto"`, or `"fixedWidthManual"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub column_mode: Option<String>,
-    /// Character widths for `fixedWidthManual`; the final width is open-ended.
+    /// Legacy contiguous character widths for `fixedWidthManual`; the final
+    /// width is open-ended.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub column_widths: Vec<usize>,
+    /// Exclusive character positions where every `fixedWidthManual` column
+    /// ends, including the last one. Replaces `columnWidths` for schemas
+    /// edited by the position-based UI.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub column_ends: Vec<usize>,
     #[serde(default)]
     pub fields: Vec<OutputFieldRecord>,
     /// User-written `function parse(data) { … }` source for the `javascript`
@@ -185,6 +191,10 @@ pub struct OutputSchemaRecord {
     pub column_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub column_widths: Vec<usize>,
+    /// Legacy top-level ends used when a single-parser record is promoted to
+    /// a pipeline. New schemas keep this setting inside `pipeline` steps.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub column_ends: Vec<usize>,
     #[serde(default)]
     pub fields: Vec<OutputFieldRecord>,
     /// Pipeline of parser steps. When non-empty, takes precedence over
@@ -801,6 +811,7 @@ mod wire_format_tests {
                 max_columns: None,
                 column_mode: None,
                 column_widths: Vec::new(),
+                column_ends: Vec::new(),
                 fields: vec![OutputFieldRecord {
                     name: "count".into(),
                     path: Some("items.length".into()),
@@ -1353,6 +1364,7 @@ mod sqlite_integration_tests {
             max_columns: None,
             column_mode: None,
             column_widths: Vec::new(),
+            column_ends: Vec::new(),
             fields: vec![OutputFieldRecord {
                 name: "ip".into(),
                 path: None,
@@ -1387,6 +1399,7 @@ mod sqlite_integration_tests {
             max_columns: None,
             column_mode: None,
             column_widths: Vec::new(),
+            column_ends: Vec::new(),
             fields: Vec::new(),
             pipeline: Vec::new(),
             return_field: None,

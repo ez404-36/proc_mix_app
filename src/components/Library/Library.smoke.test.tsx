@@ -72,6 +72,7 @@ vi.mock("@arco-design/web-react", () => ({
 import "../../i18n";
 import { ContextMenuProvider } from "../ContextMenu";
 import { useCommandStore } from "../../stores/commandStore";
+import { useCreationDraftStore } from "../../stores/creationDraftStore";
 import { useMiniAppStore } from "../../stores/miniappStore";
 import { useMiniAppWindowStore } from "../../stores/miniappWindowStore";
 import { useScheduleStore } from "../../stores/scheduleStore";
@@ -208,6 +209,7 @@ HTMLElement.prototype.scrollIntoView = (): void => {};
 
 beforeEach(() => {
   resetStores();
+  useCreationDraftStore.setState({ drafts: {} });
   // `useLibraryFilters` persists query/tags/category per tab to
   // localStorage — clear it so one test's filter selection can't leak into
   // the next test's fresh render.
@@ -673,9 +675,12 @@ describe("Library Schedules tab — editor navigation", () => {
     });
 
     expect(useUIStore.getState().currentView).toBe("scheduler-editor");
-    expect(useUIStore.getState().scheduleEditorTarget).toEqual({
+    const target = useUIStore.getState().scheduleEditorTarget;
+    expect(target).toEqual({
       mode: "create",
       scheduleId: null,
+      draftId: expect.any(String),
+      initialCategory: undefined,
     });
   });
 });
@@ -689,9 +694,40 @@ describe("Library Commands tab — editor navigation", () => {
     });
 
     expect(useUIStore.getState().currentView).toBe("command-editor");
-    expect(useUIStore.getState().commandEditorTarget).toEqual({
+    const target = useUIStore.getState().commandEditorTarget;
+    expect(target).toEqual({
       mode: "create",
       commandId: null,
+      draftId: expect.any(String),
+      initialCategory: undefined,
+    });
+  });
+
+  it("New command resumes an existing creation draft", () => {
+    useCreationDraftStore.setState({
+      drafts: {
+        "draft-existing": {
+          id: "draft-existing",
+          kind: "command",
+          savedAt: "2026-01-01T00:00:00.000Z",
+          payload: { name: "Backup", script: "echo backup" },
+        },
+      },
+    });
+    renderLibrary();
+
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "New command" }));
+    });
+    act(() => {
+      fireEvent.click(screen.getByText(/Backup ·/));
+    });
+
+    expect(useUIStore.getState().currentView).toBe("command-editor");
+    expect(useUIStore.getState().commandEditorTarget).toMatchObject({
+      mode: "create",
+      commandId: null,
+      draftId: "draft-existing",
     });
   });
 
@@ -989,9 +1025,12 @@ describe("Library Mini-Apps tab", () => {
     });
 
     expect(useUIStore.getState().currentView).toBe("miniapp-editor");
-    expect(useUIStore.getState().miniappEditorTarget).toEqual({
+    const target = useUIStore.getState().miniappEditorTarget;
+    expect(target).toEqual({
       mode: "create",
       miniappId: null,
+      draftId: expect.any(String),
+      initialCategory: undefined,
     });
   });
 

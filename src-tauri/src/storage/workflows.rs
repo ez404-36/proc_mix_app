@@ -89,6 +89,34 @@ pub struct RetryConfigRecord {
     pub backoff_ms: Option<u64>,
 }
 
+/// Inline script payload of an `inline` workflow node: the script text runs
+/// through the same sandboxed executor path as a library `Command`, but lives
+/// entirely inside the workflow node — no library entry, no `commandId`.
+/// Mirrors the mini-app inline-action shape (`types/miniapp.ts`), so the
+/// Workflow Assistant can propose the same contract it uses for widget
+/// actions. `name` is only a display/capture header hint; `shell` is a
+/// logical identifier validated against `core::shells`'s known set (absent →
+/// the executor's platform default).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct InlineScriptRecord {
+    /// Optional display name shown as the aggregate console header
+    /// (`▶ <name>`); falls back to the node's `label`, then `"inline"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Script template. `${name}` / `${name:default}` references resolve
+    /// against the run's merged variable values (persistent vars, upstream
+    /// data-flow, node prompt values) exactly like a command node's script.
+    pub script: String,
+    /// Optional logical shell identifier (`bash`/`zsh`/`sh`/`fish`/`pwsh`/
+    /// `powershell`/`cmd`). Absent → the executor's platform default shell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell: Option<String>,
+    /// Optional working directory for the run. `${ref}`-templated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_dir: Option<String>,
+}
+
 /// Where a `data` node assignment pulls its value from. Tagged union mirroring
 /// the TS `DataSource` (`{ kind, … }`). Every non-`Manual` source reads from
 /// the node executed immediately before this data node on the path that
@@ -221,6 +249,11 @@ pub struct WorkflowNodeRecord {
     /// at their own `end` (no barrier). Mirrors the TS `WorkflowNode.joinNodeId`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub join_node_id: Option<String>,
+    /// Inline script payload of an `inline` node: a script executed through
+    /// the sandboxed executor without referencing a library `Command`.
+    /// `None` for every other kind. Mirrors the TS `WorkflowNode.inline`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inline: Option<InlineScriptRecord>,
     pub position: NodePosition,
 }
 
@@ -506,6 +539,7 @@ mod wire_format_tests {
                     parser: None,
                     text: None,
                     join_node_id: None,
+                    inline: None,
                     position: NodePosition { x: 0.0, y: 0.0 },
                 },
                 WorkflowNodeRecord {
@@ -523,6 +557,7 @@ mod wire_format_tests {
                     parser: None,
                     text: None,
                     join_node_id: None,
+                    inline: None,
                     position: NodePosition { x: 120.0, y: 40.0 },
                 },
             ],
@@ -594,6 +629,7 @@ mod wire_format_tests {
             parser: None,
             text: None,
             join_node_id: None,
+            inline: None,
             position: NodePosition { x: 1.0, y: 2.0 },
         };
         let json = serde_json::to_value(&node).unwrap();
@@ -622,6 +658,7 @@ mod wire_format_tests {
             parser: None,
             text: None,
             join_node_id: None,
+            inline: None,
             position: NodePosition { x: 0.0, y: 0.0 },
         };
         let json = serde_json::to_value(&node).unwrap();
@@ -654,6 +691,7 @@ mod wire_format_tests {
             parser: None,
             text: None,
             join_node_id: None,
+            inline: None,
             position: NodePosition { x: 0.0, y: 0.0 },
         };
 
@@ -669,6 +707,62 @@ mod wire_format_tests {
         assert!(json.get("join_node_id").is_none());
         let back: WorkflowNodeRecord = serde_json::from_value(json).unwrap();
         assert_eq!(back, node);
+    }
+
+    /// An `inline` node's payload serialises camelCase, round-trips
+    /// unchanged, and is omitted when `None`. Pre-inline records (JSON
+    /// without the key) must still decode — `#[serde(default)]`.
+    #[test]
+    fn inline_payload_wire_format_and_legacy_decode() {
+        let mut node = WorkflowNodeRecord {
+            id: "n-inline".into(),
+            kind: "inline".into(),
+            command_id: None,
+            label: None,
+            condition: None,
+            cases: Vec::new(),
+            loop_config: None,
+            retry: None,
+            data: Vec::new(),
+            variable_sources: std::collections::BTreeMap::new(),
+            working_dir_source: None,
+            parser: None,
+            text: None,
+            join_node_id: None,
+            inline: None,
+            position: NodePosition { x: 0.0, y: 0.0 },
+        };
+
+        // None → the field is omitted entirely.
+        let json = serde_json::to_value(&node).unwrap();
+        assert!(json.get("inline").is_none());
+
+        // Full payload → camelCase keys, round-trips unchanged.
+        node.inline = Some(InlineScriptRecord {
+            name: Some("Clean caches".into()),
+            script: "npm cache clean --force".into(),
+            shell: Some("bash".into()),
+            working_dir: Some("${projectDir}".into()),
+        });
+        let json = serde_json::to_value(&node).unwrap();
+        let payload = json["inline"].as_object().unwrap();
+        assert_eq!(payload["name"], "Clean caches");
+        assert_eq!(payload["script"], "npm cache clean --force");
+        assert_eq!(payload["shell"], "bash");
+        assert_eq!(payload["workingDir"], "${projectDir}");
+        assert!(json.get("inline_script").is_none());
+        let back: WorkflowNodeRecord = serde_json::from_value(json).unwrap();
+        assert_eq!(back, node);
+
+        // Legacy JSON without `inline` decodes to None.
+        let legacy: WorkflowNodeRecord = serde_json::from_value(serde_json::json!({
+            "id": "n-old",
+            "kind": "command",
+            "commandId": "c1",
+            "position": { "x": 0.0, "y": 0.0 },
+        }))
+        .unwrap();
+        assert!(legacy.inline.is_none());
     }
 
     /// A `loop` config serialises with the field renamed to the wire/TS name
@@ -832,6 +926,7 @@ mod sqlite_integration_tests {
                     parser: None,
                     text: None,
                     join_node_id: None,
+                    inline: None,
                     position: NodePosition { x: 0.0, y: 0.0 },
                 },
                 WorkflowNodeRecord {
@@ -849,6 +944,7 @@ mod sqlite_integration_tests {
                     parser: None,
                     text: None,
                     join_node_id: None,
+                    inline: None,
                     position: NodePosition { x: 100.0, y: 0.0 },
                 },
             ],

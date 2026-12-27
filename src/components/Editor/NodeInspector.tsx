@@ -51,6 +51,7 @@ import { NumberStepper } from "../NumberStepper";
 import { OutputSchemaEditor } from "../CommandForm/OutputSchemaEditor";
 import { TargetBadge } from "../TargetBadge";
 import { TextNodeEditor } from "./TextNodeEditor";
+import { InlineScriptEditor } from "./InlineScriptEditor";
 import { ToggleSwitch } from "../ToggleSwitch";
 import {
   ArrowRightIcon,
@@ -1013,6 +1014,18 @@ function NodeConfigForm({
             predecessorOutputSchema(predecessor, commands) !== undefined
           }
           onChange={(text) => onNodeDataChange(node.id, { text })}
+        />
+      ) : null}
+
+      {kind === "inline" ? (
+        <InlineScriptEditor
+          value={node.data.inline ?? { script: "" }}
+          variableNames={dominatingDataNodeVariableNames(
+            allNodes,
+            edges,
+            node.id,
+          )}
+          onChange={(inline) => onNodeDataChange(node.id, { inline })}
         />
       ) : null}
 

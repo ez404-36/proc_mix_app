@@ -135,6 +135,86 @@ describe("assistant patch adapters", () => {
     expect(result).toEqual({ ok: false, error: "invalidValue" });
   });
 
+  it("applies a workflow patch containing valid inline nodes", () => {
+    const result = applyAssistantPatchToWorkflowDraft(
+      {
+        summary: "Build a cleanup workflow",
+        operations: [
+          {
+            op: "replace",
+            path: "nodes",
+            value: [
+              { id: "start", type: "start", position: { x: 0, y: 0 }, data: { kind: "start" } },
+              {
+                id: "step-1",
+                type: "inline",
+                position: { x: 100, y: 0 },
+                data: {
+                  kind: "inline",
+                  inline: { name: "npm clean", script: "npm cache clean --force" },
+                },
+              },
+            ],
+          },
+          {
+            op: "replace",
+            path: "edges",
+            value: [
+              {
+                id: "edge-1",
+                source: "start",
+                target: "step-1",
+                sourceHandle: "out",
+              },
+            ],
+          },
+        ],
+      },
+      {
+        name: "Flow",
+        nodes: [],
+        edges: [],
+        tags: ["cleanup"],
+      },
+    );
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const nodes = result.value.nodes as Array<{ id?: string }>;
+    const step = nodes.find(
+      (node) => node.id === "step-1",
+    );
+    expect(step).toBeDefined();
+    expect(result.value.edges).toHaveLength(1);
+  });
+
+  it("rejects an inline node without a script", () => {
+    const result = applyAssistantPatchToWorkflowDraft(
+      patch("nodes", [
+        { id: "step", type: "inline", position: { x: 0, y: 0 }, data: { kind: "inline" } },
+      ]),
+      { name: "Flow", nodes: [], edges: [], tags: [] },
+    );
+
+    expect(result).toEqual({ ok: false, error: "invalidValue" });
+  });
+
+  it("rejects an inline node with an oversized script", () => {
+    const result = applyAssistantPatchToWorkflowDraft(
+      patch("nodes", [
+        {
+          id: "step",
+          type: "inline",
+          position: { x: 0, y: 0 },
+          data: { kind: "inline", inline: { script: "x".repeat(20_001) } },
+        },
+      ]),
+      { name: "Flow", nodes: [], edges: [], tags: [] },
+    );
+
+    expect(result).toEqual({ ok: false, error: "invalidValue" });
+  });
+
   it("rejects mini-app widgets that lack layout geometry", () => {
     const result = applyAssistantPatchToMiniApp(
       patch("widgets", [{ id: "widget", kind: "button" }]),

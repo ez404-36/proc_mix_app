@@ -459,6 +459,8 @@ export type MiniAppView = "miniapps" | "miniapp-editor" | "miniapp-runner";
 export interface MiniAppEditorTarget {
   mode: "create" | "edit";
   miniappId: string | null;
+  /** Crash-safe creation draft id; create mode only. */
+  draftId?: string;
   /**
    * Pre-fill the category (free-form name, like every entity's
    * `categoryId`) when entering create mode from the by-category Library

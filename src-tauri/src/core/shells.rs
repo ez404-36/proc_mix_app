@@ -82,6 +82,16 @@ pub fn detect_available_shells() -> Vec<String> {
     found
 }
 
+/// Returns true iff `id` is one of the known logical shell identifiers
+/// (mirroring the `Shell` TS union). This is a STATIC check — unlike
+/// [`detect_available_shells`] it does not probe the host PATH, so it is
+/// usable for validating a persisted value (an inline workflow node's
+/// optional `shell`) before a run regardless of the host's environment.
+#[must_use]
+pub fn is_known_shell(id: &str) -> bool {
+    KNOWN_SHELLS.iter().any(|(known, _)| *known == id)
+}
+
 /// Split the host PATH environment variable into directory components.
 /// Returns an empty vec when PATH is unset or empty.
 fn split_path_env() -> Vec<PathBuf> {
@@ -139,6 +149,15 @@ fn build_candidate_filenames(name: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn is_known_shell_matches_known_identifiers_only() {
+        for (id, _) in KNOWN_SHELLS {
+            assert!(is_known_shell(id), "{id} should be a known shell");
+        }
+        assert!(!is_known_shell("definitely-not-a-shell"));
+        assert!(!is_known_shell(""));
+    }
 
     /// Smoke test: on any developer machine we expect at least one
     /// shell to resolve. A zero return is technically valid in

@@ -17,7 +17,14 @@ use super::types::AssistantBackendError;
 
 /// Fixed safety limit. This is not a user setting because it also bounds
 /// accidental provider spend and unbounded model responses.
-pub const MAX_OUTPUT_TOKENS: u32 = 4_000;
+/// Hard cap on one assistant response, in output tokens. This bounds
+/// accidental provider spend AND silently-truncated replies: reasoning
+/// models spend their OUTPUT budget on thinking before emitting any
+/// patch text, so a too-small cap yields an empty / partial response
+/// (`incomplete_details: max_output_tokens`). 16k leaves room for
+/// reasoning plus a full workflow graph patch; anything longer is a
+/// runaway generation the user should shorten.
+pub const MAX_OUTPUT_TOKENS: u32 = 16_000;
 
 #[derive(Clone, Debug)]
 pub struct ProviderConfig {
@@ -153,8 +160,8 @@ pub fn merge_codex_models(
 /// Parse Codex's local catalog. Its shape is provider-specific (`slug` /
 /// `display_name`), unlike OpenAI-compatible `/models`.
 pub fn parse_codex_models(body: &str) -> Result<Vec<(String, String)>, ProviderError> {
-    let catalog: CodexCatalogFile =
-        serde_json::from_str(body).map_err(|_| ProviderError::InvalidResponse)?;
+    let catalog: CodexCatalogFile = serde_json::from_str(body)
+        .map_err(|e| invalid_with_raw(format!("codex catalog parse failed: {e}"), body))?;
     let models = catalog
         .models
         .into_iter()
@@ -209,7 +216,7 @@ pub enum ProviderError {
     #[error("assistant provider request failed: {0}")]
     Network(String),
     #[error("assistant provider returned an invalid response")]
-    InvalidResponse,
+    InvalidResponse(String),
     #[error("assistant provider rejected the request")]
     Provider,
     #[error("assistant provider returned HTTP {0}")]
@@ -219,7 +226,11 @@ pub enum ProviderError {
 }
 
 impl ProviderError {
-    /// Stable wire error for the frontend without exposing response bodies.
+    /// Stable backend classification for the frontend. The raw output is NOT
+    /// embedded here — `InvalidResponse`'s bounded reason travels through
+    /// `provider_error`'s `ASSISTANT_INVALID_RESPONSE: <reason>` wire string
+    /// and is shown to the user in the panel's error row only (never
+    /// persisted or logged).
     pub fn backend_error(&self) -> AssistantBackendError {
         match self {
             Self::InvalidBaseUrl => AssistantBackendError::NotConfigured,
@@ -228,7 +239,7 @@ impl ProviderError {
             Self::Timeout => AssistantBackendError::Timeout,
             Self::AuthFailed => AssistantBackendError::AuthFailed,
             Self::Network(_) => AssistantBackendError::Network,
-            Self::InvalidResponse => AssistantBackendError::InvalidAssistantResponse,
+            Self::InvalidResponse(_) => AssistantBackendError::InvalidAssistantResponse,
             Self::Provider => AssistantBackendError::Provider,
             Self::HttpStatus(_) => AssistantBackendError::Provider,
             Self::RemoteNotAllowed => AssistantBackendError::RemoteNotAllowed,
@@ -282,6 +293,8 @@ struct ChatCompletionResponse {
 #[derive(Deserialize)]
 struct ChatChoice {
     message: ChatMessageContent,
+    #[serde(default)]
+    finish_reason: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -344,6 +357,8 @@ struct ChatStreamChunk {
 struct ChatStreamChoice {
     #[serde(default)]
     delta: ChatStreamDelta,
+    #[serde(default)]
+    finish_reason: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -380,6 +395,11 @@ struct ResponsesStreamEvent {
     name: Option<String>,
     #[serde(default)]
     arguments: Option<serde_json::Value>,
+    /// Carried by the terminal `response.completed` / `response.incomplete`
+    /// events: the full response object, whose `incomplete_details` names the
+    /// truncation cause when the output budget ran out mid-generation.
+    #[serde(default)]
+    response: Option<ResponsesApiResult>,
 }
 
 /// Accumulated state across SSE chunks.
@@ -388,12 +408,20 @@ struct StreamAccumulator {
     text: String,
     tool_name: Option<String>,
     tool_arguments: String,
+    /// The provider cut the response short at the output-token limit (chat
+    /// `finish_reason: "length"` / Responses `incomplete_details`).
+    truncated: bool,
 }
 
 impl StreamAccumulator {
     fn into_completion(self) -> Result<ProviderCompletion, ProviderError> {
+        if self.truncated {
+            return Err(truncated_error());
+        }
         if self.text.trim().is_empty() && self.tool_name.is_none() {
-            return Err(ProviderError::InvalidResponse);
+            return Err(ProviderError::InvalidResponse(
+                "provider stream finished without text or a tool call".to_string(),
+            ));
         }
         Ok(ProviderCompletion {
             text: self.text,
@@ -405,6 +433,29 @@ impl StreamAccumulator {
             },
         })
     }
+}
+
+/// A bounded, single-line excerpt of raw provider output surfaced in
+/// `ASSISTANT_INVALID_RESPONSE` errors (shared with `commands::assistant`'s
+/// parse/contract paths), so the panel can show WHAT came back instead of an
+/// opaque code. The upstream object context is already secret-redacted; the
+/// excerpt is shown only in the session's error row (never persisted or
+/// logged).
+pub(crate) fn bounded_excerpt(raw: &str) -> String {
+    const EXCERPT_CHARS: usize = 400;
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out: String = collapsed.chars().take(EXCERPT_CHARS).collect();
+    if collapsed.chars().count() > EXCERPT_CHARS {
+        out.push('…');
+    }
+    out
+}
+
+/// `InvalidResponse` carrying a stage description and a bounded raw excerpt
+/// (`stage | raw: …`) — the reason the frontend renders next to the generic
+/// message in its collapsible "Model output" details block.
+fn invalid_with_raw(stage: String, raw: &str) -> ProviderError {
+    ProviderError::InvalidResponse(format!("{stage} | raw: {}", bounded_excerpt(raw)))
 }
 
 /// Feed one parsed SSE `data:` payload into the accumulator.
@@ -437,6 +488,9 @@ fn feed_chat_chunk(
     let Some(choice) = chunk.choices.first() else {
         return;
     };
+    if choice.finish_reason.as_deref() == Some("length") {
+        acc.truncated = true;
+    }
     if let Some(content) = &choice.delta.content {
         if !content.is_empty() {
             acc.text.push_str(content);
@@ -489,6 +543,16 @@ fn feed_responses_event(
                 }
             }
         }
+        "response.completed" | "response.incomplete" => {
+            if let Some("max_output_tokens") = event
+                .response
+                .as_ref()
+                .and_then(|response| response.incomplete_details.as_ref())
+                .and_then(|details| details.reason.as_deref())
+            {
+                acc.truncated = true;
+            }
+        }
         _ => {}
     }
 }
@@ -517,6 +581,27 @@ struct ResponsesOutput {
 struct ResponsesApiResult {
     #[serde(default)]
     output: Vec<ResponsesOutput>,
+    #[serde(default)]
+    incomplete_details: Option<ResponsesIncompleteDetails>,
+}
+
+#[derive(Deserialize)]
+struct ResponsesIncompleteDetails {
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+/// The message for a response the provider cut short at the output-token
+/// limit. Reasoning models burn that budget on thinking before emitting any
+/// patch text, so the response can arrive with NO content at all — which used
+/// to surface as a misleading "produced no content".
+fn truncated_error() -> ProviderError {
+    ProviderError::InvalidResponse(
+        "response truncated by max_output_tokens — the model hit its output budget before \
+         finishing (reasoning counts against it); shorten the request or raise the assistant \
+         output limit"
+            .to_string(),
+    )
 }
 
 /// A provider reply may be ordinary prose, a legacy JSON object in prose, or a
@@ -622,12 +707,15 @@ pub fn responses_url(base_url: &str) -> Result<String, ProviderError> {
 /// Parse a non-streaming chat completion body. Text is optional when the model
 /// emits exactly one function call; more than one call is deliberately invalid.
 pub fn parse_completion(body: &str) -> Result<ProviderCompletion, ProviderError> {
-    let completion: ChatCompletionResponse =
-        serde_json::from_str(body).map_err(|_| ProviderError::InvalidResponse)?;
+    let completion: ChatCompletionResponse = serde_json::from_str(body)
+        .map_err(|e| invalid_with_raw(format!("completion parse failed: {e}"), body))?;
     let choice = completion
         .choices
         .first()
-        .ok_or(ProviderError::InvalidResponse)?;
+        .ok_or_else(|| invalid_with_raw("completion has no choices".to_string(), body))?;
+    if choice.finish_reason.as_deref() == Some("length") {
+        return Err(truncated_error());
+    }
     let mut result = ProviderCompletion {
         text: choice.message.content.clone().unwrap_or_default(),
         ..ProviderCompletion::default()
@@ -635,13 +723,19 @@ pub fn parse_completion(body: &str) -> Result<ProviderCompletion, ProviderError>
     let mut tool_calls = choice.message.tool_calls.iter();
     if let Some(tool_call) = tool_calls.next() {
         if tool_calls.next().is_some() {
-            return Err(ProviderError::InvalidResponse);
+            return Err(invalid_with_raw(
+                "completion has multiple tool calls".to_string(),
+                body,
+            ));
         }
         result.tool_name = Some(tool_call.function.name.clone());
         result.tool_arguments = tool_arguments_string(tool_call.function.arguments.clone());
     }
     if result.text.trim().is_empty() && result.tool_name.is_none() {
-        return Err(ProviderError::InvalidResponse);
+        return Err(invalid_with_raw(
+            "completion produced no content".to_string(),
+            body,
+        ));
     }
     Ok(result)
 }
@@ -649,8 +743,16 @@ pub fn parse_completion(body: &str) -> Result<ProviderCompletion, ProviderError>
 /// Extract the final message and optional function call from a non-streaming
 /// Responses API payload. Reasoning output is deliberately ignored.
 pub fn parse_responses(body: &str) -> Result<ProviderCompletion, ProviderError> {
-    let response: ResponsesApiResult =
-        serde_json::from_str(body).map_err(|_| ProviderError::InvalidResponse)?;
+    let response: ResponsesApiResult = serde_json::from_str(body)
+        .map_err(|e| invalid_with_raw(format!("responses parse failed: {e}"), body))?;
+    if response
+        .incomplete_details
+        .as_ref()
+        .and_then(|details| details.reason.as_deref())
+        == Some("max_output_tokens")
+    {
+        return Err(truncated_error());
+    }
     let mut result = ProviderCompletion::default();
     let mut tool_calls = 0;
 
@@ -671,15 +773,18 @@ pub fn parse_responses(body: &str) -> Result<ProviderCompletion, ProviderError> 
     }
 
     if tool_calls > 1 || (result.text.trim().is_empty() && result.tool_name.is_none()) {
-        return Err(ProviderError::InvalidResponse);
+        return Err(invalid_with_raw(
+            "responses produced no content (or multiple tool calls)".to_string(),
+            body,
+        ));
     }
     Ok(result)
 }
 
 /// Parse OpenAI-compatible `/models`, plus Ollama's alternate `models` array.
 pub fn parse_models(body: &str) -> Result<Vec<(String, String)>, ProviderError> {
-    let response: ModelsResponseWire =
-        serde_json::from_str(body).map_err(|_| ProviderError::InvalidResponse)?;
+    let response: ModelsResponseWire = serde_json::from_str(body)
+        .map_err(|e| invalid_with_raw(format!("models parse failed: {e}"), body))?;
     let rows = response.data.or(response.models).unwrap_or_default();
     let models = rows
         .into_iter()
@@ -745,7 +850,12 @@ pub async fn complete(
     cancellation_token: CancellationToken,
 ) -> Result<ProviderCompletion, ProviderError> {
     let client = reqwest::Client::builder()
-        .timeout(config.timeout)
+        // This path waits for the WHOLE generation — a reasoning model
+        // producing up to [`MAX_OUTPUT_TOKENS`] legitimately takes minutes,
+        // so the user timeout (a 60 s default) cannot be the total deadline.
+        // The settings maximum (300 s) is the floor; it still bounds
+        // pathological hangs.
+        .timeout(config.timeout.max(STREAM_READ_IDLE_FLOOR))
         .build()
         .map_err(|error| ProviderError::Network(error.to_string()))?;
 
@@ -874,8 +984,13 @@ pub async fn complete(
 
 /// Stream a provider completion via SSE, calling `on_delta` for each text
 /// chunk. Returns the fully accumulated result when the stream ends.
-/// On HTTP 400/404/415/422 (tools rejected), falls back to the non-streaming
-/// `complete()` (which handles its own JSON-mode fallback chain).
+/// Mirrors `complete()`'s fallback chain IN STREAMING MODE: on HTTP
+/// 400/404/415/422 (tools rejected) it retries without tools in JSON mode,
+/// then as plain text. Keeping the fallback streaming matters: a blocking
+/// `complete()` must finish the WHOLE generation inside one client timeout,
+/// while a stream is healthy as long as chunks keep arriving — reasoning
+/// models legitimately think (and now generate 16k-token responses) for
+/// minutes, which a 60 s default total timeout cannot cover.
 pub async fn complete_streaming(
     config: &ProviderConfig,
     system_prompt: &str,
@@ -888,13 +1003,88 @@ pub async fn complete_streaming(
         // Bound only connection/header latency and gaps between chunks; the
         // user-configured timeout must not kill a complete long response.
         .connect_timeout(config.timeout)
-        .read_timeout(config.timeout)
+        // Reasoning models may stream NOTHING for minutes while thinking
+        // (some providers do not stream reasoning deltas), so the gap floor
+        // is the settings maximum — the user timeout stays the connect
+        // deadline.
+        .read_timeout(config.timeout.max(STREAM_READ_IDLE_FLOOR))
         .build()
         .map_err(|error| ProviderError::Network(error.to_string()))?;
 
-    let tool = assistant_patch_tool(config.use_responses_api);
-    let tool_json = Some(tool);
-    let tool_choice = tool_json.as_ref().map(|_| "auto".to_string());
+    let tool = Some(assistant_patch_tool(config.use_responses_api));
+    match stream_once(
+        &client,
+        config,
+        system_prompt,
+        user_prompt,
+        tool,
+        false,
+        &cancellation_token,
+        on_delta,
+    )
+    .await
+    {
+        Err(ProviderError::HttpStatus(400 | 404 | 415 | 422)) => {
+            match stream_once(
+                &client,
+                config,
+                system_prompt,
+                user_prompt,
+                None,
+                true,
+                &cancellation_token,
+                on_delta,
+            )
+            .await
+            {
+                Err(ProviderError::HttpStatus(400 | 404 | 415 | 422)) => {
+                    stream_once(
+                        &client,
+                        config,
+                        system_prompt,
+                        user_prompt,
+                        None,
+                        false,
+                        &cancellation_token,
+                        on_delta,
+                    )
+                    .await
+                }
+                result => result,
+            }
+        }
+        result => result,
+    }
+}
+
+/// The floor for the gap between stream chunks and (below) the total deadline
+/// of the blocking `complete()` fallback: reasoning models think — and now
+/// generate up to [`MAX_OUTPUT_TOKENS`] — for minutes. The user timeout still
+/// bounds the CONNECT phase; it cannot be the whole-generation deadline.
+const STREAM_READ_IDLE_FLOOR: Duration = Duration::from_secs(300);
+
+#[allow(clippy::too_many_arguments)]
+async fn stream_once(
+    client: &reqwest::Client,
+    config: &ProviderConfig,
+    system_prompt: &str,
+    user_prompt: &str,
+    tools: Option<serde_json::Value>,
+    json_mode: bool,
+    cancellation_token: &CancellationToken,
+    on_delta: &mut (dyn FnMut(&str) + Send),
+) -> Result<ProviderCompletion, ProviderError> {
+    let tool_choice = tools.as_ref().map(|_| "auto".to_string());
+    let response_format = if json_mode {
+        Some(serde_json::json!({ "type": "json_object" }))
+    } else {
+        None
+    };
+    let text_format = if json_mode {
+        Some(serde_json::json!({ "format": { "type": "json_object" } }))
+    } else {
+        None
+    };
     let (url, body) = if config.use_responses_api {
         (
             responses_url(&config.base_url)?,
@@ -910,8 +1100,8 @@ pub async fn complete_streaming(
                 }],
                 stream: true,
                 max_output_tokens: MAX_OUTPUT_TOKENS,
-                text: None,
-                tools: tool_json,
+                text: text_format,
+                tools,
                 tool_choice,
             })
             .map_err(|error| ProviderError::Network(error.to_string()))?,
@@ -933,8 +1123,8 @@ pub async fn complete_streaming(
                 ],
                 stream: true,
                 max_tokens: MAX_OUTPUT_TOKENS,
-                response_format: None,
-                tools: tool_json,
+                response_format,
+                tools,
                 tool_choice,
             })
             .map_err(|error| ProviderError::Network(error.to_string()))?,
@@ -1108,10 +1298,10 @@ mod tests {
                 ..ProviderCompletion::default()
             }
         );
-        assert_eq!(
+        assert!(matches!(
             parse_responses(r#"{"output":[]}"#),
-            Err(ProviderError::InvalidResponse)
-        );
+            Err(ProviderError::InvalidResponse(_))
+        ));
     }
 
     #[test]
@@ -1132,11 +1322,67 @@ mod tests {
 
     #[test]
     fn rejects_empty_or_malformed_completion() {
-        assert_eq!(
+        assert!(matches!(
             parse_completion(r#"{"choices":[{"message":{"content":""}}]}"#),
-            Err(ProviderError::InvalidResponse)
+            Err(ProviderError::InvalidResponse(_))
+        ));
+        assert!(matches!(
+            parse_completion("{}"),
+            Err(ProviderError::InvalidResponse(_))
+        ));
+    }
+
+    #[test]
+    fn detects_output_token_truncation() {
+        // Responses API: incomplete_details names the truncation cause, and a
+        // reasoning model can hit the cap with NO output at all (the user's
+        // reported failure) — the error must say WHY instead of "no content".
+        let truncated =
+            parse_responses(r#"{"output":[],"incomplete_details":{"reason":"max_output_tokens"}}"#)
+                .unwrap_err();
+        let ProviderError::InvalidResponse(reason) = truncated else {
+            panic!("expected InvalidResponse");
+        };
+        assert!(reason.starts_with("response truncated by max_output_tokens"));
+
+        // Chat completions: finish_reason "length".
+        let chat_truncated = parse_completion(
+            r#"{"choices":[{"message":{"content":""},"finish_reason":"length"}]}"#,
+        )
+        .unwrap_err();
+        assert!(matches!(chat_truncated, ProviderError::InvalidResponse(_)));
+        let ProviderError::InvalidResponse(chat_reason) = chat_truncated else {
+            panic!("expected InvalidResponse");
+        };
+        assert!(chat_reason.starts_with("response truncated by max_output_tokens"));
+    }
+
+    #[test]
+    fn streaming_accumulator_flags_output_token_truncation() {
+        // A Responses `response.incomplete` event carries the full response
+        // object; the accumulator must flag the truncation for into_completion.
+        let mut acc = StreamAccumulator::default();
+        feed_stream_data(
+            r#"{"type":"response.completed","response":{"output":[],"incomplete_details":{"reason":"max_output_tokens"}}}"#,
+            true,
+            &mut acc,
+            &mut |_| {},
         );
-        assert_eq!(parse_completion("{}"), Err(ProviderError::InvalidResponse));
+        assert!(acc.truncated);
+        assert!(matches!(
+            acc.into_completion(),
+            Err(ProviderError::InvalidResponse(_))
+        ));
+
+        // Chat: the final chunk carries finish_reason "length".
+        let mut acc = StreamAccumulator::default();
+        feed_stream_data(
+            r#"{"choices":[{"delta":{},"finish_reason":"length"}]}"#,
+            false,
+            &mut acc,
+            &mut |_| {},
+        );
+        assert!(acc.truncated);
     }
 
     #[test]
@@ -1146,7 +1392,7 @@ mod tests {
             AssistantBackendError::AuthFailed
         );
         assert_eq!(
-            ProviderError::InvalidResponse.backend_error(),
+            ProviderError::InvalidResponse(String::new()).backend_error(),
             AssistantBackendError::InvalidAssistantResponse
         );
         assert_eq!(
@@ -1205,7 +1451,37 @@ mod tests {
           }]
         }"#;
 
-        assert_eq!(parse_completion(body), Err(ProviderError::InvalidResponse));
+        assert!(matches!(
+            parse_completion(body),
+            Err(ProviderError::InvalidResponse(_))
+        ));
+    }
+
+    #[test]
+    fn invalid_response_errors_carry_stage_and_bounded_raw_excerpt() {
+        let error = parse_completion("{}").unwrap_err();
+        let ProviderError::InvalidResponse(reason) = error else {
+            panic!("expected InvalidResponse");
+        };
+        // Either the JSON body itself is malformed (`completion parse
+        // failed`) or it decodes without choices — both carry the raw body.
+        assert!(reason.starts_with("completion "));
+        assert!(reason.contains("| raw: {}"));
+
+        // The excerpt is bounded to one line with a trailing ellipsis.
+        let long = parse_completion(&format!(
+            "{{\"choices\":[{{\"message\":{{\"content\":\"{}\"}}}}], broken",
+            "x".repeat(2_000)
+        ))
+        .unwrap_err();
+        let ProviderError::InvalidResponse(reason) = long else {
+            panic!("expected InvalidResponse");
+        };
+        let raw_start = reason.find("| raw:").expect("raw marker") + "| raw:".len();
+        let excerpt = reason[raw_start..].trim();
+        assert!(excerpt.chars().count() <= 401);
+        assert!(excerpt.ends_with('…'));
+        assert!(!excerpt.contains('\n'));
     }
 
     #[test]

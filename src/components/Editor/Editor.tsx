@@ -16,13 +16,19 @@ import { WorkflowCanvas } from "./WorkflowCanvas";
  */
 export function Editor(): ReactElement {
   const editorWorkflowId = useUIStore((s) => s.editorWorkflowId);
+  const editorWorkflowDraftId = useUIStore(
+    (s) => s.editorWorkflowDraftId,
+  );
 
   // The header (dynamic title + the form-level actions Properties / Save /
   // Delete) is rendered by WorkflowCanvas, which owns the draft state those
   // actions operate on. This view is just the column shell.
   return (
     <div className="editor-view">
-      <WorkflowCanvas workflowId={editorWorkflowId} />
+      <WorkflowCanvas
+        workflowId={editorWorkflowId}
+        creationDraftId={editorWorkflowDraftId}
+      />
     </div>
   );
 }

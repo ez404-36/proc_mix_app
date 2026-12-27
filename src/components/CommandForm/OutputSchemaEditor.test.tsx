@@ -4,8 +4,10 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 // Mock the extraction service so the editor's preview button resolves
 // without crossing the real IPC boundary.
 const previewSpy = vi.fn();
+const inferLayoutSpy = vi.fn();
 vi.mock("../../services/outputExtraction", () => ({
   previewExtraction: (...args: unknown[]) => previewSpy(...args),
+  inferFixedWidthLayout: (...args: unknown[]) => inferLayoutSpy(...args),
 }));
 // Arco Message is unused here, but mock defensively per project convention
 // (Arco's Message throws under jsdom/React 19).
@@ -20,6 +22,7 @@ import i18n from "../../i18n";
 
 beforeEach(() => {
   previewSpy.mockReset();
+  inferLayoutSpy.mockReset();
 });
 
 afterEach(() => {
@@ -205,22 +208,61 @@ describe("OutputSchemaEditor", () => {
     onChange.mockClear();
     rerender(<OutputSchemaEditor value={manualStep} onChange={onChange} t={t} />);
 
-    // ...then manual widths commit on Enter without losing separators while
+    // ...then manual boundaries commit on Enter without losing separators while
     // the user is still typing.
-    const widths = screen.getByLabelText("Column widths");
-    fireEvent.change(widths, { target: { value: "10, 16," } });
-    fireEvent.keyDown(widths, { key: "Enter" });
+    const boundaries = screen.getByLabelText("Column boundaries");
+    fireEvent.change(boundaries, { target: { value: "10, 26, 34," } });
+    fireEvent.keyDown(boundaries, { key: "Enter" });
     expect(onChange).toHaveBeenLastCalledWith({
       pipeline: [
         {
           parser: "table",
           hasHeader: true,
           columnMode: "fixedWidthManual",
-          columnWidths: [10, 16],
+          columnEnds: [10, 26, 34],
           fields: [],
         },
       ],
     });
+  });
+
+  it("seeds manual boundaries from automatic fixed-width calibration", async () => {
+    previewSpy.mockResolvedValue({ fields: {}, returnValue: null });
+    inferLayoutSpy.mockResolvedValue([1, 5, 11]);
+    const onChange = vi.fn();
+    const value: OutputSchema = {
+      pipeline: [{ parser: "table", hasHeader: false, fields: [] }],
+    };
+    render(<OutputSchemaEditor value={value} onChange={onChange} t={t} />);
+
+    fireEvent.change(screen.getByPlaceholderText(/paste sample stdout/i), {
+      target: { value: "A Bbbbb Tail\n1 22   Extra\n3 44   More\n" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Table layout" }));
+    const option = screen
+      .getAllByRole("option")
+      .find((el) => el.textContent === "By positions (manual)");
+    fireEvent.click(option as HTMLElement);
+
+    await waitFor(() =>
+      expect(onChange).toHaveBeenLastCalledWith({
+        pipeline: [
+          {
+            parser: "table",
+            delimiter: undefined,
+            maxColumns: undefined,
+            hasHeader: true,
+            columnMode: "fixedWidthManual",
+            columnWidths: [],
+            columnEnds: [1, 5, 11],
+            fields: [],
+          },
+        ],
+      }),
+    );
+    expect(inferLayoutSpy).toHaveBeenCalledWith(
+      "A Bbbbb Tail\n1 22   Extra\n3 44   More\n",
+    );
   });
 
   it("return value dropdown shows only Whole result when no fields declared", () => {

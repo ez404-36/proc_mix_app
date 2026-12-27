@@ -379,6 +379,11 @@ export type View =
 export interface CommandEditorTarget {
   mode: "create" | "edit";
   commandId: string | null;
+  /**
+   * Crash-safe creation draft id. Present only while the form is being
+   * created; ignored in edit mode.
+   */
+  draftId?: string;
   /** Pre-fill the Script field when entering create mode via ScriptFirstCreator. */
   initialScript?: string;
   /**

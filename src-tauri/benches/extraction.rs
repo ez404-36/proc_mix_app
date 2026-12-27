@@ -43,6 +43,7 @@ fn schema(parser: &str) -> OutputSchemaRecord {
         max_columns: None,
         column_mode: None,
         column_widths: Vec::new(),
+        column_ends: Vec::new(),
         fields: Vec::new(),
         pipeline: Vec::new(),
         return_field: None,
@@ -60,6 +61,7 @@ fn step(parser: &str) -> OutputPipelineStepRecord {
         max_columns: None,
         column_mode: None,
         column_widths: Vec::new(),
+        column_ends: Vec::new(),
         fields: Vec::new(),
         code: None,
     }

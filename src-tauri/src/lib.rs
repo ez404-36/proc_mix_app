@@ -361,6 +361,7 @@ pub fn run() {
             commands::fetch_utility_help,
             commands::parse_utility_flags,
             commands::preview_extraction,
+            commands::infer_fixed_width_layout,
             commands::list_commands,
             commands::upsert_command,
             commands::delete_command,

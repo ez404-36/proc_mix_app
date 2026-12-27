@@ -4,6 +4,7 @@ import { Message } from "@arco-design/web-react";
 import type { TFunction } from "i18next";
 import type { Edge } from "@xyflow/react";
 import { useEditorDraftStore } from "../../stores/editorDraftStore";
+import { useUIStore } from "../../stores/uiStore";
 import {
   createWorkflow,
   updateWorkflow,
@@ -20,6 +21,7 @@ import {
 import { validateWorkflow } from "../../utils/workflowValidation";
 import type { Workflow } from "../../types";
 import type { WorkflowMeta } from "./WorkflowMetaModal";
+import { useCreationDraftStore } from "../../stores/creationDraftStore";
 
 interface UseWorkflowCanvasPersistenceArgs {
   meta: WorkflowMeta;
@@ -35,6 +37,8 @@ interface UseWorkflowCanvasPersistenceArgs {
     commandId: string | undefined,
   ) => void;
   onSaved: () => void;
+  /** Creation draft removed after a new workflow is saved to SQLite. */
+  creationDraftId?: string | null;
   t: TFunction;
 }
 
@@ -75,6 +79,7 @@ export function useWorkflowCanvasPersistence({
   setMetaModalOpen,
   appendNodeToTail,
   onSaved,
+  creationDraftId,
   t,
 }: UseWorkflowCanvasPersistenceArgs): UseWorkflowCanvasPersistence {
   // The active run id for THIS workflow, used to read live progress. Kept as
@@ -82,6 +87,9 @@ export function useWorkflowCanvasPersistence({
   // and resetting it when the editor remounts after navigation is acceptable
   // — the run itself continues in the background and is unaffected.
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
+  const setEditorWorkflowDraftId = useUIStore(
+    (state) => state.setEditorWorkflowDraftId,
+  );
 
   const buildDraftWorkflow = useCallback((): ReturnType<typeof flowToWorkflow> => {
     return flowToWorkflow(
@@ -127,12 +135,19 @@ export function useWorkflowCanvasPersistence({
         });
         setCurrentId(created.id);
         setEditorWorkflowId(created.id);
+        setEditorWorkflowDraftId(null);
         return created.id;
       }
       updateWorkflow(currentId, withName);
       return currentId;
     },
-    [buildDraftWorkflow, currentId, setCurrentId, setEditorWorkflowId],
+    [
+      buildDraftWorkflow,
+      currentId,
+      setCurrentId,
+      setEditorWorkflowDraftId,
+      setEditorWorkflowId,
+    ],
   );
 
   // Shared save body. `navigate` decides whether to leave the editor after a
@@ -148,6 +163,9 @@ export function useWorkflowCanvasPersistence({
       }
       reportValidation();
       persist(meta.name.trim());
+      if (creationDraftId != null) {
+        useCreationDraftStore.getState().removeDraft(creationDraftId);
+      }
       Message.success(t("editor.saved"));
       if (navigate) {
         onSaved();
@@ -157,7 +175,15 @@ export function useWorkflowCanvasPersistence({
         useEditorDraftStore.getState().markSaved();
       }
     },
-    [meta.name, reportValidation, persist, t, setMetaModalOpen, onSaved],
+    [
+      creationDraftId,
+      meta.name,
+      reportValidation,
+      persist,
+      t,
+      setMetaModalOpen,
+      onSaved,
+    ],
   );
 
   const handleSave = useCallback((): void => {
@@ -272,6 +298,10 @@ export function useWorkflowCanvasPersistence({
         const created = createWorkflow({ ...draft, favorite: false });
         setCurrentId(created.id);
         setEditorWorkflowId(created.id);
+        setEditorWorkflowDraftId(null);
+        if (creationDraftId != null) {
+          useCreationDraftStore.getState().removeDraft(creationDraftId);
+        }
       } else {
         updateWorkflow(currentId, draft);
       }
@@ -285,10 +315,12 @@ export function useWorkflowCanvasPersistence({
       nodes,
       edges,
       currentId,
+      creationDraftId,
       reportValidation,
       setMeta,
       setCurrentId,
       setEditorWorkflowId,
+      setEditorWorkflowDraftId,
       setMetaModalOpen,
       t,
     ],

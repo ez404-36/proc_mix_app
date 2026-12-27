@@ -100,8 +100,8 @@ describe("buildMiniAppSeedsForPlatform", () => {
   it("keeps the focused System Info widget set", () => {
     // The panel is a focused monitoring dashboard, not a widget-kind
     // showcase: report generation was removed at the user's request, which
-    // also removed the button/artifact/select/checklist UI block. The link
-    // kind had already been removed earlier.
+    // removed the button/artifact/checklist UI block. Select returned for
+    // per-feed process-count controls; link had already been removed earlier.
     const expected = new Set([
       "status",
       "text",
@@ -111,6 +111,7 @@ describe("buildMiniAppSeedsForPlatform", () => {
       "table",
       "log-viewer",
       "toggle",
+      "select",
     ]);
     const excluded = WIDGET_KINDS.filter((kind) => !expected.has(kind));
     for (const platform of PLATFORMS) {
@@ -303,7 +304,15 @@ describe("buildMiniAppSeedsForPlatform — ru localization", () => {
 
   it("keeps SEMANTIC tokens language-neutral (values, matches, onValue, names)", () => {
     const ws = ru().widgets;
-    expect(ws.some((w) => w.kind === "select")).toBe(false);
+    const selects = ws.filter(
+      (w): w is Extract<MiniAppWidget, { kind: "select" }> => w.kind === "select",
+    );
+    expect(selects.map((w) => w.name)).toEqual([
+      "topRamCount",
+      "topCpuCount",
+    ]);
+    expect(selects.map((w) => w.defaultValue)).toEqual(["3", "3"]);
+    expect(selects[0]?.options.map((o) => o.value)).toEqual(["3", "5", "10"]);
     expect(ws.some((w) => w.kind === "checklist")).toBe(false);
     const statuses = ws.filter(
       (w): w is Extract<MiniAppWidget, { kind: "status" }> =>
@@ -335,6 +344,29 @@ describe("buildMiniAppSeedsForPlatform — ru localization", () => {
     expect(ws.some((w) => w.kind === "artifact")).toBe(false);
   });
 
+  it("wires process logs to their top-count variables", () => {
+    const seed = buildMiniAppSeedsForPlatform("linux", "ru").find(
+      (s) => s.nameKey === "miniapps.seeds.systemInfo.name",
+    )!;
+    const cpuLog = seed.widgets.find(
+      (w) => w.kind === "log-viewer" && w.label === "Топ-процесс по CPU",
+    )!;
+    const memoryLog = seed.widgets.find(
+      (w) => w.kind === "log-viewer" && w.label === "Топ-процесс по памяти",
+    )!;
+
+    const cpuScript =
+      cpuLog.kind === "log-viewer" && cpuLog.source.kind === "inline"
+        ? cpuLog.source.script
+        : "";
+    const memoryScript =
+      memoryLog.kind === "log-viewer" && memoryLog.source.kind === "inline"
+        ? memoryLog.source.script
+        : "";
+    expect(cpuScript).toContain("${topCpuCount}");
+    expect(memoryScript).toContain("${topRamCount}");
+  });
+
   it("defaults to English when no language is passed", () => {
     const ws = buildMiniAppSeedsForPlatform("linux").find(
       (s) => s.nameKey === "miniapps.seeds.systemInfo.name",
@@ -356,14 +388,19 @@ describe("buildMiniAppSeedsForPlatform — ru localization", () => {
       (w) => w.label === "Тренд занятой памяти",
     )!;
     const log = seed.widgets.find((w) => w.label === "Топ-процесс по памяти")!;
+    const count = seed.widgets.find(
+      (w) => w.kind === "select" && w.label === "Топ процессов RAM",
+    )!;
     const trendLayout = ramLayouts[trend.id]!;
     const logLayout = ramLayouts[log.id]!;
+    const countLayout = ramLayouts[count.id]!;
     expect(trendLayout.x).toBe(16);
     expect(trendLayout.w).toBe(368);
     expect(logLayout.x).toBe(16);
     expect(logLayout.w).toBe(368);
-    expect(logLayout.y).toBe(trendLayout.y + trendLayout.h);
-    expect(seed.tabPanelSizes?.[ramTab.id]).toEqual({ w: 400, h: 288 });
+    expect(countLayout.y).toBe(trendLayout.y + trendLayout.h);
+    expect(logLayout.y).toBe(countLayout.y + countLayout.h + 8);
+    expect(seed.tabPanelSizes?.[ramTab.id]).toEqual({ w: 400, h: 344 });
 
     const diskTab = tabs.find((tab) => tab.label === "Диски");
     expect(diskTab).toBeDefined();

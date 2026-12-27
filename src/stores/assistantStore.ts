@@ -5,18 +5,17 @@ import { generateAssistantResponse } from "../services/assistantService";
 import { cancelAssistantGeneration } from "../services/assistantService";
 import type {
   AssistantAction,
-  AssistantBackendError,
   AssistantChatMessage,
   AssistantGenerateResponse,
+  AssistantHistoryMessage,
   AssistantObjectContext,
   AssistantRunSnapshot,
   AssistantTarget,
   AssistantContractFailure,
-  AssistantContractIssue,
-  AssistantBackendCodeError,
   AssistantSessionError,
 } from "../types/assistant";
 import { validateAssistantResponse } from "../utils/assistantContracts";
+import { parseAssistantError } from "../utils/assistantErrors";
 import { ASSISTANT_PATCH_RETRY_MARKER } from "../utils/assistantPatchFeedback";
 
 interface AssistantSession {
@@ -40,6 +39,7 @@ interface AssistantStoreState {
     objectId: string | null,
     draftVersion: number,
     sessionKey?: string,
+    initialMessages?: AssistantChatMessage[],
   ) => void;
   sendMessage: (
     context: AssistantObjectContext<unknown>,
@@ -64,98 +64,54 @@ function messageId(): string {
   return `assistant-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
+const MAX_HISTORY_MESSAGES = 30;
+const MAX_HISTORY_CHARS = 64_000;
+
 /**
- * Backend contract failures arrive as `ASSISTANT_INVALID_RESPONSE: <Debug
- * variant>` (see `contract::AssistantContractError`). Mapping the variant
- * keeps the panel's detailed "…: {{issue}}" message instead of the generic
- * invalid-response text.
+ * Providers are stateless, so every request carries the recent transcript.
+ * Patch retry replaces its final user message; earlier messages are preserved.
  */
-const CONTRACT_ISSUE_DEBUG_NAMES: Record<string, AssistantContractIssue> = {
-  Action: "action",
-  MessageLength: "messageLength",
-  Operation: "operation",
-  OperationCount: "operationCount",
-  Path: "path",
-  ResponseLength: "responseLength",
-  Summary: "summary",
-  Warnings: "warnings",
-};
+function buildHistory(
+  messages: AssistantChatMessage[],
+  replaceMessageId?: string,
+): AssistantHistoryMessage[] {
+  const boundary = replaceMessageId === undefined
+    ? messages.length
+    : Math.max(
+        0,
+        messages.findIndex((message) => message.id === replaceMessageId),
+      );
+  const priorMessages = messages.slice(0, boundary);
+  const history: AssistantHistoryMessage[] = priorMessages
+    .slice(-MAX_HISTORY_MESSAGES)
+    .map((message) => ({ role: message.role, text: message.text }));
+  let totalChars = 0;
+  const bounded: AssistantHistoryMessage[] = [];
+  for (let index = history.length - 1; index >= 0; index -= 1) {
+    const message = history[index];
+    if (message === undefined) continue;
+    const nextTotal = totalChars + message.text.length;
+    if (index < history.length - 1 && nextTotal > MAX_HISTORY_CHARS) break;
+    totalChars = nextTotal;
+    bounded.unshift(message);
+  }
+  return bounded;
+}
 
 function errorFromThrowable(error: unknown): AssistantSessionError {
-  if (typeof error === "string") {
-    const providerHttp = /^ASSISTANT_PROVIDER_HTTP_(\d{3})$/.exec(error);
-    if (providerHttp !== null) {
-      return {
-        kind: "providerHttp",
-        status: Number(providerHttp[1]),
-      };
-    }
-    const map: Record<string, AssistantBackendError> = {
-      ASSISTANT_DISABLED: "disabled",
-      ASSISTANT_NOT_CONFIGURED: "notConfigured",
-      ASSISTANT_NO_ACTIVE_PROVIDER: "noActiveProvider",
-      ASSISTANT_NO_ACTIVE_MODEL: "noActiveModel",
-      ASSISTANT_CODEX_NOT_CONFIGURED: "codexNotConfigured",
-      ASSISTANT_API_KEY_MISSING: "apiKeyMissing",
-      ASSISTANT_REMOTE_NOT_ALLOWED: "remoteNotAllowed",
-      ASSISTANT_AUTH_FAILED: "authFailed",
-      ASSISTANT_NETWORK: "network",
-      ASSISTANT_TIMEOUT: "timeout",
-      ASSISTANT_PROVIDER: "provider",
-      ASSISTANT_INVALID_RESPONSE: "invalidAssistantResponse",
-      ASSISTANT_INPUT_TOO_LARGE: "inputTooLarge",
-      ASSISTANT_RUN_SNAPSHOTS_DISABLED: "runSnapshotsDisabled",
-    };
-    const code = Object.keys(map).find((prefix) => error.startsWith(prefix));
-    if (code !== undefined) {
-      if (code === "ASSISTANT_INVALID_RESPONSE") {
-        const issue =
-          CONTRACT_ISSUE_DEBUG_NAMES[error.split(":")[1]?.trim() ?? ""];
-        if (issue !== undefined) {
-          return {
-            kind: "contract",
-            issue,
-          } satisfies AssistantContractFailure;
-        }
-      }
-      return map[code];
-    }
-  }
-  if (
-    error instanceof Error &&
-    error.message === "Invalid assistant response returned by backend"
-  ) {
-    return "invalidAssistantResponse";
-  }
-  if (
-    typeof error === "object" &&
-    error !== null &&
-    "kind" in error &&
-    error.kind === "contract" &&
-    "issue" in error &&
-    typeof error.issue === "string"
-  ) {
-    return { kind: "contract", issue: error.issue as AssistantContractIssue };
-  }
-  if (typeof error === "object" && error !== null && "kind" in error) {
-    const kind = error.kind;
-    if (kind === "providerHttp" || kind === "contract" || kind === "backendCode") {
-      return error as AssistantSessionError;
-    }
-  }
-  if (error instanceof Error && error.message.startsWith("ASSISTANT_")) {
-    return {
-      kind: "backendCode",
-      code: error.message,
-    } satisfies AssistantBackendCodeError;
-  }
-  return "invalidResponse";
+  return parseAssistantError(error);
 }
 
 export const useAssistantStore = create<AssistantStoreState>()((set, get) => ({
   session: null,
   archivedMessages: {},
-  startSession: (target, objectId, draftVersion, requestedSessionKey) => {
+  startSession: (
+    target,
+    objectId,
+    draftVersion,
+    requestedSessionKey,
+    initialMessages = [],
+  ) => {
     const sessionKey =
       requestedSessionKey ?? `${target}:${objectId ?? "draft"}`;
     const current = get().session;
@@ -185,7 +141,7 @@ export const useAssistantStore = create<AssistantStoreState>()((set, get) => ({
         target,
         objectId,
         draftVersion,
-        messages: archivedMessages[sessionKey] ?? [],
+        messages: archivedMessages[sessionKey] ?? initialMessages,
         runSnapshot: null,
         attachedRunSnapshotId: undefined,
         isGenerating: false,
@@ -218,6 +174,7 @@ export const useAssistantStore = create<AssistantStoreState>()((set, get) => ({
         : {}),
     };
     const replaceMessageId = options?.replaceMessageId;
+    const history = buildHistory(current.messages, replaceMessageId);
     set({
       session: {
         ...current,
@@ -249,6 +206,7 @@ export const useAssistantStore = create<AssistantStoreState>()((set, get) => ({
         objectId: current.objectId,
         draftVersion: current.draftVersion,
         userMessage: user.text,
+        history,
         ...(attachedRunSnapshot !== null
           ? { attachedRunSnapshotId: attachedRunSnapshot.id }
           : {}),
