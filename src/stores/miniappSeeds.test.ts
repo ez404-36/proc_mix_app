@@ -4,7 +4,7 @@ import {
   GRID_SIZE,
   MIN_WIDGET_H_BY_KIND,
   WIDGET_KINDS,
-} from "../components/MiniApps/MiniAppEditor/constants";
+} from "../utils/miniAppLayout";
 import type { Platform } from "../types/platform";
 import type { MiniApp, MiniAppWidget } from "../types";
 import {

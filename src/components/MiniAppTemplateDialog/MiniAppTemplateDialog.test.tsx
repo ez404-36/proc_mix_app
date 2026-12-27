@@ -118,7 +118,7 @@ describe("MiniAppTemplateDialog", () => {
     expect(screen.getByText("System Info")).toBeTruthy();
     expect(
       screen.getByText(
-        "Live dashboard: uptime, CPU and memory gauges with threshold alerting, a disk table, a process log, and a configurable system report",
+        "Tabbed dashboard: CPU and memory status, gauges, trends and process logs, network gaps, and a disk table",
       ),
     ).toBeTruthy();
     expect(screen.queryByText("raw literal")).toBeNull();
