@@ -5,6 +5,54 @@ All notable changes to ProcMix are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.18.0] - 2026-12-27
+
+### Added
+
+- **Inline script nodes in workflows.** A new `inline` node kind runs a
+  script stored inside the node itself — no library command entry
+  needed. Configure script, shell, and working directory in the node
+  inspector; an empty script blocks the run. `${name}` references
+  resolve against upstream data-flow variables, and the Workflow
+  Assistant can now draft complete workflows (start, nodes, edges) —
+  including inline scripts and destructiveness warnings — and apply
+  them as reviewable patches.
+- **Crash-safe creation drafts.** Unsaved command/schedule/mini-app
+  forms and unsaved workflows survive an app restart: the editor
+  offers to resume the draft, and the assistant chat transcript is
+  restored with it.
+- **Fixed-width table extraction inference.** Output-schema extraction
+  can infer manual fixed-width column ends from the header, ruler, and
+  data rows instead of hand-measuring offsets.
+- **ProcMix process probe for mini-apps.** A status widget reports the
+  CPU usage and RSS of ProcMix itself, including webview/helper
+  processes and long-running launched children.
+- **Mini-app interface tabs.** Dashboards can group widgets into
+  switchable tabs, and a compact System Info seed template ships with
+  the editor.
+- **Assistant chat history and Stop.** The chat transcript is sent to
+  stateless providers for context, and an active generation can be
+  stopped mid-stream with a dedicated button.
+
+### Fixed
+
+- **Informative assistant errors.** A failed response no longer shows a
+  bare "invalid response" text: the panel explains the concrete reason
+  (malformed patch field, parse failure, provider truncation) and
+  offers the bounded raw model output in a collapsible "Model output"
+  block. Tool-call arguments wrapped in Markdown fences parse.
+- **Long reasoning generations no longer time out.** The output budget
+  grew to 16k tokens (reasoning counts against it), output-token
+  truncation is detected and reported explicitly on both provider
+  wire formats, streaming retries without tools keep the live progress,
+  and idle/total timeouts were floored so a 60 s default cannot kill a
+  minutes-long generation.
+- **Windows shell defaults.** The command form suggests the native
+  Windows shells instead of POSIX guesses, based on the host.
+- **UI polish.** The collapsed sidebar no longer shows a stray logo,
+  sidebar contrast and hover heights match the theme, and the editor's
+  assistant rails embed without layout jumps.
+
 ## [0.17.0] - 2026-12-02
 
 ### Added
