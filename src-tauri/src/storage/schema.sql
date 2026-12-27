@@ -213,6 +213,9 @@ CREATE TABLE IF NOT EXISTS miniapps (
   description_key TEXT,
   icon          TEXT,
   widgets_json  TEXT NOT NULL DEFAULT '[]',
+  -- JSON-encoded optional Interface tabs and widget→tab assignments. NULL =
+  -- legacy single-page panel.
+  tabs_json     TEXT,
   tags_json     TEXT NOT NULL DEFAULT '[]',
   category_id   TEXT,
   favorite      INTEGER NOT NULL DEFAULT 0,

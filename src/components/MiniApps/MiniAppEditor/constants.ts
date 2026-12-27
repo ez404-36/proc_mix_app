@@ -6,6 +6,24 @@ import type { Shell } from "../../../types";
 import type { MiniAppHttpSpec } from "../../../types";
 import { MiniAppValidationIssue } from "../../../utils/validateMiniApp";
 import { DropdownOption } from "../../Dropdown";
+import {
+  GRID_SIZE,
+  MIN_WIDGET_H,
+  MIN_WIDGET_H_BY_KIND,
+  MIN_WIDGET_W,
+  WIDGET_KINDS,
+} from "../../../utils/miniAppLayout";
+
+// The widget grid/kind catalogue lives in `utils/miniAppLayout` so stores
+// (and their tests) can use it without importing a component module; these
+// re-exports keep the editor's existing imports stable.
+export {
+  GRID_SIZE,
+  MIN_WIDGET_H,
+  MIN_WIDGET_H_BY_KIND,
+  MIN_WIDGET_W,
+  WIDGET_KINDS,
+};
 
 export type ResizeHandle = "nw" | "ne" | "sw" | "se";
 export type PaletteCoversAllKinds = Exclude<
@@ -275,6 +293,10 @@ export function fingerprintDraft(draft: MiniApp): string {
     description: draft.description ?? null,
     icon: draft.icon ?? null,
     widgets: draft.widgets,
+    tabs: draft.tabs ?? null,
+    widgetTabs: draft.widgetTabs ?? null,
+    tabLayouts: draft.tabLayouts ?? null,
+    tabPanelSizes: draft.tabPanelSizes ?? null,
     tags: draft.tags,
     categoryId: draft.categoryId ?? null,
     favorite: draft.favorite,
@@ -319,6 +341,25 @@ export function clampWidgetsToPanel(
     return { ...widget, layout };
   });
   return changed ? next : (widgets as MiniAppWidget[]);
+}
+
+/** Resolve a widget's geometry for `tabId`, falling back to its shared
+ *  layout. This is the single rule used by both the editor canvas and runner. */
+export function resolveWidgetTabLayout(
+  widget: MiniAppWidget,
+  tabId: string | null,
+  tabLayouts: MiniApp["tabLayouts"],
+): WidgetLayout {
+  return (tabId === null ? undefined : tabLayouts?.[tabId]?.[widget.id]) ?? widget.layout;
+}
+
+/** Resolve a page's panel size, falling back to the shared panel. */
+export function resolveTabPanelSize(
+  tabId: string | null,
+  tabPanelSizes: MiniApp["tabPanelSizes"],
+  fallback: PanelSize,
+): PanelSize {
+  return (tabId === null ? undefined : tabPanelSizes?.[tabId]) ?? fallback;
 }
 export interface LogViewerFormProps {
   section: WidgetFormSection;
@@ -398,42 +439,6 @@ export const RULE_COLOR_SWATCHES: ReadonlyArray<{
   { value: "var(--color-primary)", i18nKey: "primary" },
   { value: "var(--color-text-muted)", i18nKey: "muted" },
 ];
-export const WIDGET_KINDS: readonly MiniAppWidget["kind"][] = [
-  "button",
-  "toggle",
-  "status",
-  "artifact",
-  "text",
-  "slider",
-  "select",
-  "checklist",
-  "gauge",
-  "sparkline",
-  "table",
-  "log-viewer",
-  "link",
-];
-export const GRID_SIZE = 8;
-export const MIN_WIDGET_H = 40;
-export const MIN_WIDGET_W = 48;
-export const MIN_WIDGET_H_BY_KIND: Record<MiniAppWidget["kind"], number> = {
-  button: 56,
-  toggle: 56,
-  status: MIN_WIDGET_H,
-  artifact: MIN_WIDGET_H,
-  text: MIN_WIDGET_H,
-  slider: 48,
-  select: 48,
-  checklist: 56,
-  gauge: 64,
-  sparkline: 64,
-  // Label + column headers + ~2 compact rows; the table body scrolls.
-  table: 96,
-  // Label + the scrollable log body (which owns the remaining height); the
-  // same reasoning as the table floor.
-  "log-viewer": 96,
-  link: MIN_WIDGET_H,
-};
 export const MIN_PANEL_WIDTH = 200;
 export const MIN_PANEL_HEIGHT = 160;
 

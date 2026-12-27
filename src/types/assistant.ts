@@ -46,6 +46,18 @@ export type AssistantContractIssue =
 export interface AssistantContractFailure {
   kind: "contract";
   issue: AssistantContractIssue;
+  /**
+   * Bounded raw model-output excerpt attached by the backend (the
+   * ` | raw: …` suffix of `ASSISTANT_INVALID_RESPONSE`), shown in a
+   * collapsible details block so the user can see WHAT came back.
+   */
+  reason?: string;
+}
+
+export interface AssistantInvalidResponseError {
+  kind: "invalidResponse";
+  /** Free-form reason (parse failure + bounded raw excerpt), when known. */
+  reason?: string;
 }
 
 export interface AssistantBackendCodeError {
@@ -58,6 +70,7 @@ export type AssistantSessionError =
   | "invalidResponse"
   | AssistantProviderHttpError
   | AssistantContractFailure
+  | AssistantInvalidResponseError
   | AssistantBackendCodeError;
 
 export type AssistantPatchOperationKind = "add" | "replace" | "remove";
@@ -99,12 +112,24 @@ export interface AssistantChatMessage {
   action?: AssistantAction;
 }
 
+/**
+ * Bounded transcript sent with each stateless provider request. Only the text
+ * needed to preserve conversational context crosses IPC; message ids, actions,
+ * patch payloads and timestamps stay client-side.
+ */
+export interface AssistantHistoryMessage {
+  role: "user" | "assistant";
+  text: string;
+}
+
 export interface AssistantGenerateRequest {
   target: AssistantTarget;
   /** Identifies the open editor session; backend never loads objects by id. */
   objectId: string | null;
   draftVersion: number;
   userMessage: string;
+  /** Recent conversation transcript (oldest first). */
+  history?: AssistantHistoryMessage[];
   attachedRunSnapshotId?: string;
   /** Explicit one-request consent when the global snapshot default is off. */
   runSnapshotConsent?: boolean;

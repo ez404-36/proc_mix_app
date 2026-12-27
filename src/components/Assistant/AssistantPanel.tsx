@@ -3,11 +3,11 @@ import type { KeyboardEvent, MouseEvent as ReactMouseEvent, ReactElement } from 
 import { useTranslation } from "react-i18next";
 import { Message } from "@arco-design/web-react";
 import {
-  CancelIcon,
   ChevronIcon,
   SendIcon,
   SidebarToggleIcon,
   SpinnerIcon,
+  StopIcon,
   TrashIcon,
   UserIcon,
 } from "../icons";
@@ -17,6 +17,7 @@ import { MarkdownMessage } from "./MarkdownMessage";
 import { ConfirmDialog } from "../ConfirmDialog";
 
 import { useAssistantStore } from "../../stores/assistantStore";
+import { assistantErrorReason } from "../../utils/assistantErrors";
 import type {
   AssistantChatMessage,
   AssistantObjectContext,
@@ -59,6 +60,10 @@ interface AssistantPanelProps {
   defaultExpanded?: boolean;
   /** Stable identity for persisted chat/placement; defaults to target:id. */
   sessionKey?: string;
+  /** Messages restored with a crash-safe creation draft. */
+  initialMessages?: AssistantChatMessage[];
+  /** Reports committed chat messages so an editor can autosave the draft. */
+  onMessagesChange?: (messages: AssistantChatMessage[]) => void;
   /** `embedded` renders the panel in place instead of as a fixed app rail. */
   variant?: "editor" | "embedded";
 }
@@ -83,6 +88,8 @@ export function AssistantPanel({
   defaultExpanded = false,
   variant = "editor",
   sessionKey: requestedSessionKey,
+  initialMessages = [],
+  onMessagesChange,
 }: AssistantPanelProps): ReactElement {
   const resolvedSessionKey =
     requestedSessionKey ?? `${target}:${objectId ?? "draft"}`;
@@ -114,8 +121,21 @@ export function AssistantPanel({
   const supportsRunAccess =
     (target === "command" || target === "workflow") && objectId !== null;
 
+  // The array may be restored from JSON on each parent render. Keep the first
+  // identity as the seed; later changes must go through normal store actions,
+  // otherwise a parent autosave could rewind an in-flight generation.
+  const initialMessagesRef = useRef(initialMessages);
+  const activeSessionKeyRef = useRef<string | null>(null);
+
   useEffect(() => {
-    startSession(target, objectId, draftVersion, resolvedSessionKey);
+    activeSessionKeyRef.current = resolvedSessionKey;
+    startSession(
+      target,
+      objectId,
+      draftVersion,
+      resolvedSessionKey,
+      initialMessagesRef.current,
+    );
   }, [
     draftVersion,
     objectId,
@@ -131,6 +151,18 @@ export function AssistantPanel({
       width: null,
     });
   }, [isCollapsed, resolvedSessionKey]);
+
+  useEffect(() => {
+    if (
+      onMessagesChange === undefined ||
+      session === null ||
+      session.sessionKey !== resolvedSessionKey ||
+      session.sessionKey !== activeSessionKeyRef.current
+    ) {
+      return;
+    }
+    onMessagesChange(session.messages);
+  }, [onMessagesChange, resolvedSessionKey, session]);
 
   useEffect(() => {
     if (!supportsRunAccess || objectId === null) {
@@ -512,27 +544,39 @@ export function AssistantPanel({
         ) : null}
         {session?.error ? (
           <div className="assistant-panel__error-row" role="alert">
-            <p className="assistant-panel__error selectable">
-              {typeof session.error === "string"
-                ? t(`assistant.errors.${session.error}`, {
-                    defaultValue: t("assistant.errors.invalidResponse"),
-                  })
-                : session.error.kind === "providerHttp"
-                  ? session.error.status === 429
-                    ? t("assistant.errors.rateLimited")
-                    : t("assistant.errors.providerHttp", {
-                        status: session.error.status,
-                      })
-                  : session.error.kind === "contract"
-                    ? t("assistant.contractIssues", {
-                        issue: t(
-                          `assistant.contractIssues.${session.error.issue}`,
-                        ),
-                      })
-                    : t("assistant.backendCode", {
-                        code: session.error.code,
-                      })}
-            </p>
+            <div className="assistant-panel__error-body">
+              <p className="assistant-panel__error selectable">
+                {typeof session.error === "string"
+                  ? t(`assistant.errors.${session.error}`, {
+                      defaultValue: t("assistant.errors.invalidResponse"),
+                    })
+                  : session.error.kind === "providerHttp"
+                    ? session.error.status === 429
+                      ? t("assistant.errors.rateLimited")
+                      : t("assistant.errors.providerHttp", {
+                          status: session.error.status,
+                        })
+                    : session.error.kind === "contract"
+                      ? t("assistant.contractIssues", {
+                          issue: t(
+                            `assistant.contractIssues.${session.error.issue}`,
+                          ),
+                        })
+                      : session.error.kind === "invalidResponse"
+                        ? t("assistant.errors.invalidResponse")
+                        : t("assistant.backendCode", {
+                            code: session.error.code,
+                          })}
+              </p>
+              {assistantErrorReason(session.error) !== null ? (
+                <details className="assistant-panel__error-details">
+                  <summary>{t("assistant.errors.rawOutput")}</summary>
+                  <pre className="assistant-panel__error-raw selectable">
+                    {assistantErrorReason(session.error)}
+                  </pre>
+                </details>
+              ) : null}
+            </div>
             <button
               type="button"
               className="btn btn--ghost"
@@ -564,15 +608,16 @@ export function AssistantPanel({
           {session?.isGenerating ? (
             <button
               type="button"
-              className="assistant-panel__cancel"
+              className="assistant-panel__stop"
               onClick={() => void cancelSession()}
-              aria-label={t("common.cancel")}
-              title={t("common.cancel")}
+              aria-label={t("common.stop")}
+              title={t("common.stop")}
             >
-              <CancelIcon />
+              <StopIcon />
+              {t("common.stop")}
             </button>
           ) : null}
-          {draft.trim() !== "" ? (
+          {!session?.isGenerating && draft.trim() !== "" ? (
             <button
               type="button"
               className="assistant-panel__send"

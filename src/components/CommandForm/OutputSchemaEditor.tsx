@@ -18,7 +18,10 @@ import type {
 } from "../../types";
 import { Message } from "@arco-design/web-react";
 import { ArrowDownIcon } from "../icons";
-import { previewExtraction } from "../../services/outputExtraction";
+import {
+  inferFixedWidthLayout,
+  previewExtraction,
+} from "../../services/outputExtraction";
 import { copyText } from "../../utils/consoleClipboard";
 import { inferTsType, jsTemplate } from "../../utils/jsParserTemplate";
 import { Dropdown } from "../Dropdown";
@@ -82,6 +85,7 @@ function nextTableMode(
   // values are required to remove layout-specific fields.
   next.columnMode = undefined;
   next.columnWidths = undefined;
+  next.columnEnds = undefined;
   next.delimiter = undefined;
   next.maxColumns = undefined;
   if (mode === "delimited") {
@@ -91,20 +95,43 @@ function nextTableMode(
     ...next,
     columnMode: mode,
     hasHeader: mode === "fixedWidthAuto" ? true : step.hasHeader,
-    columnWidths: mode === "fixedWidthManual" ? (step.columnWidths ?? []) : undefined,
+    columnWidths:
+      mode === "fixedWidthManual" ? (step.columnWidths ?? []) : undefined,
   };
 }
 
-/** Parse a comma/space-separated width list, dropping incomplete entries. */
-function parseColumnWidths(raw: string): number[] {
+/**
+ * Legacy width-based schemas have an open-ended final column, so that final
+ * width cannot be represented as a boundary. New schemas store all entered
+ * positions in `columnEnds`.
+ */
+function legacyWidthsToBoundaries(widths: readonly number[]): number[] {
+  let position = 0;
+  return widths.slice(0, -1).map((width) => {
+    position += width;
+    return position;
+  });
+}
+
+/**
+ * Parse comma/space-separated boundary positions. A non-increasing number
+ * would produce a zero/negative width, so drop it rather than letting the
+ * preview silently overlap columns.
+ */
+function parseColumnBoundaries(raw: string): number[] {
   return raw
     .split(/[,\s]+/)
     .filter(Boolean)
     .map(Number)
-    .filter((width) => Number.isInteger(width) && width > 0);
+    .filter(
+      (boundary, index, boundaries) =>
+        Number.isInteger(boundary) &&
+        boundary > 0 &&
+        (index === 0 || boundary > boundaries[index - 1]),
+    );
 }
 
-interface ColumnWidthsInputProps {
+interface ColumnBoundariesInputProps {
   value: ReadonlyArray<number>;
   onChange: (next: number[]) => void;
   t: TFunction;
@@ -114,12 +141,13 @@ interface ColumnWidthsInputProps {
  * Keep raw keystrokes local so users can type `10, 16,` without the parent
  * immediately normalising away the trailing separator.
  */
-function ColumnWidthsInput({
+function ColumnBoundariesInput({
   value,
   onChange,
   t,
-}: ColumnWidthsInputProps): ReactElement {
-  const serialized = value.join(", ");
+}: ColumnBoundariesInputProps): ReactElement {
+  const boundaries = value;
+  const serialized = boundaries.join(", ");
   const [draft, setDraft] = useState(serialized);
   const isFocusedRef = useRef(false);
 
@@ -139,23 +167,23 @@ function ColumnWidthsInput({
       }}
       onBlur={() => {
         isFocusedRef.current = false;
-        const next = parseColumnWidths(draft);
+        const next = parseColumnBoundaries(draft);
         onChange(next);
-        setDraft(serialized);
+        setDraft(next.join(", "));
       }}
       onChange={(event) => setDraft(event.target.value)}
       onKeyDown={(event) => {
         if (event.key === "Enter") {
-          const next = parseColumnWidths(draft);
+          const next = parseColumnBoundaries(draft);
           onChange(next);
           setDraft(next.join(", "));
         }
       }}
-      placeholder={t("commandForm.outputSchema.columnWidthsPlaceholder", {
-        defaultValue: "10, 16, 8, 9, 11, 23",
+      placeholder={t("commandForm.outputSchema.columnBoundariesPlaceholder", {
+        defaultValue: "4, 31, 38",
       })}
-      aria-label={t("commandForm.outputSchema.columnWidths", {
-        defaultValue: "Column widths",
+      aria-label={t("commandForm.outputSchema.columnBoundaries", {
+        defaultValue: "Column boundaries",
       })}
     />
   );
@@ -515,6 +543,43 @@ export function OutputSchemaEditor(
   // input column is the sample); otherwise from the in-editor `sample` state.
   const effectiveSample = hideSample ? (sampleOutput ?? "") : sample;
 
+  /**
+   * Seed manual fixed-width layout from the automatic calibration. The user
+   * may have pasted a sample before switching modes, so the backend (not the
+   * UI) applies the same header/ruler/data rules as `fixedWidthAuto`.
+   */
+  const handleStepModeChange = useCallback(
+    async (
+      stepIndex: number,
+      step: OutputPipelineStep,
+      mode: OutputTableColumnMode,
+    ): Promise<void> => {
+      if (value === undefined) return;
+      const next = nextTableMode(step, mode);
+      if (
+        mode !== "fixedWidthManual" ||
+        (step.columnEnds?.length ?? 0) > 0 ||
+        (step.columnWidths?.length ?? 0) > 0 ||
+        effectiveSample === ""
+      ) {
+        patchStep(stepIndex, next);
+        return;
+      }
+
+      try {
+        const columnEnds = await inferFixedWidthLayout(effectiveSample);
+        const pipeline = value.pipeline.map((s, i) =>
+          i === stepIndex ? { ...next, hasHeader: true, columnEnds } : s,
+        );
+        onChange({ ...value, pipeline });
+      } catch (error) {
+        patchStep(stepIndex, next);
+        Message.error(error instanceof Error ? error.message : String(error));
+      }
+    },
+    [effectiveSample, onChange, patchStep, value],
+  );
+
   useEffect(() => {
     if (value === undefined || effectiveSample === "") {
       setPreview(null);
@@ -818,7 +883,11 @@ export function OutputSchemaEditor(
                           value={tableColumnMode(step)}
                           options={tableModeOptions}
                           onChange={(next) =>
-                            patchStep(si, nextTableMode(step, next as OutputTableColumnMode))
+                            void handleStepModeChange(
+                              si,
+                              step,
+                              next as OutputTableColumnMode,
+                            )
                           }
                           ariaLabel={t("commandForm.outputSchema.tableMode", {
                             defaultValue: "Table layout",
@@ -903,19 +972,26 @@ export function OutputSchemaEditor(
                     {step.parser === "table" && tableColumnMode(step) === "fixedWidthManual" ? (
                       <div className="command-form__field">
                         <span className="command-form__label">
-                          {t("commandForm.outputSchema.columnWidths", {
-                            defaultValue: "Column widths",
+                          {t("commandForm.outputSchema.columnBoundaries", {
+                            defaultValue: "Column boundaries",
                           })}
                         </span>
-                        <ColumnWidthsInput
-                          value={step.columnWidths ?? []}
-                          onChange={(next) => patchStep(si, { columnWidths: next })}
+                        <ColumnBoundariesInput
+                          value={
+                            step.columnEnds ?? legacyWidthsToBoundaries(step.columnWidths ?? [])
+                          }
+                          onChange={(next) =>
+                            patchStep(si, {
+                              columnEnds: next,
+                              columnWidths: undefined,
+                            })
+                          }
                           t={t}
                         />
                         <span className="command-form__hint" role="note">
-                          {t("commandForm.outputSchema.columnWidthsHint", {
+                          {t("commandForm.outputSchema.columnBoundariesHint", {
                             defaultValue:
-                              "Comma-separated character widths. The last column extends to end-of-line.",
+                              "Character positions where each column ends. The next column starts immediately after that position; text after the last one is ignored.",
                           })}
                         </span>
                       </div>

@@ -36,6 +36,10 @@
      declared anywhere; it is declared here so a rename is a single edit. */
   --color-bg-elevated: #ffffff;
   --color-surface-hover: rgba(15, 23, 42, 0.05);
+  /* App-owned shell tokens keep the sidebar distinct from the white content
+     area and make item hovers visible on the already-tinted sidebar. */
+  --app-sidebar-bg: #e9eef5;
+  --app-sidebar-hover-bg: rgba(15, 23, 42, 0.08);
   /* Monospace stack is theme-independent; declared once here, dark inherits. */
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
@@ -123,6 +127,8 @@
      above the panel it overlays rather than merging into it. */
   --color-bg-elevated: #253449;
   --color-surface-hover: rgba(255, 255, 255, 0.07);
+  --app-sidebar-bg: var(--color-surface);
+  --app-sidebar-hover-bg: rgba(255, 255, 255, 0.09);
 
   --console-bg: #0b1220;
   --console-header-bg: #111827;
@@ -241,7 +247,7 @@ select {
 .app-sidebar {
   width: 220px;
   flex-shrink: 0;
-  background: var(--color-surface);
+  background: var(--app-sidebar-bg);
   border-right: 1px solid var(--color-border);
   display: flex;
   flex-direction: column;
@@ -276,8 +282,8 @@ select {
 }
 
 /* Brand logo — the app's multi-colour gradient mark (not a monochrome
-   icon-family glyph). Sits left of the "ProcMix" wordmark and stays
-   visible when the sidebar is collapsed. */
+   icon-family glyph). Sits left of the "ProcMix" wordmark and is removed
+   when the sidebar is collapsed. */
 .app-sidebar__brand-logo {
   flex-shrink: 0;
   width: 24px;
@@ -311,7 +317,7 @@ select {
 }
 
 .app-sidebar__collapse-toggle:hover {
-  background: var(--color-bg);
+  background: var(--app-sidebar-hover-bg);
   color: var(--color-text);
 }
 
@@ -333,6 +339,7 @@ select {
   color: var(--color-text);
   font-size: 14px;
   font-weight: 500;
+  line-height: 20px;
   text-align: left;
   transition:
     background 0.15s,
@@ -340,7 +347,7 @@ select {
 }
 
 .app-sidebar__nav-button:hover {
-  background: var(--color-bg);
+  background: var(--app-sidebar-hover-bg);
 }
 
 .app-sidebar__nav-button.is-active {
@@ -439,17 +446,13 @@ select {
   padding-right: 8px;
 }
 
+/* Collapsed: only the toggle remains in the brand row. */
 .app-sidebar--collapsed .app-sidebar__brand {
-  flex-direction: column;
-  align-items: center;
   justify-content: center;
   padding-left: 0;
   padding-right: 0;
 }
 
-/* Collapsed: the logo sits centered on its own row above the toggle, so the
-   `margin-left: auto` that pins the toggle right in the expanded row must not
-   apply (it would push the toggle off-centre). */
 .app-sidebar--collapsed .app-sidebar__brand .app-sidebar__collapse-toggle {
   margin-left: 0;
 }
@@ -485,7 +488,17 @@ select {
 .app-main {
   flex: 1;
   overflow: auto;
-  padding: 32px 40px;
+  padding: 12px 40px 32px;
+}
+
+/* Reserved strip for the application-wide resource tooltip. It owns layout
+   space so the trigger can never sit on top of a view's title; a view starts
+   below it. */
+.app-main__metrics-bar {
+  display: flex;
+  align-items: center;
+  height: 20px;
+  margin-bottom: 8px;
 }
 
 .view-header {
@@ -997,6 +1010,12 @@ select {
 .btn--ghost:hover:not(:disabled) {
   background: var(--color-surface);
   border-color: var(--color-border);
+}
+
+/* The theme-cycle control sits on the sidebar, not on the page background:
+   use the sidebar's stronger hover wash instead of the global ghost hover. */
+.app-sidebar .btn--ghost:hover:not(:disabled) {
+  background: var(--app-sidebar-hover-bg);
 }
 
 .btn--icon {
@@ -2250,17 +2269,17 @@ body.is-editor-fullscreen .output-panel {
 }
 
 .run-assistant__composer-field.is-generating textarea {
-  padding-right: 74px;
+  padding-right: 80px;
 }
 
-.run-assistant__composer-field .run-assistant__cancel,
+.run-assistant__composer-field .run-assistant__stop,
 .run-assistant__composer-field .run-assistant__send {
   position: absolute;
   bottom: 5px;
+  right: 5px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
   height: 24px;
   padding: 0;
   border: none;
@@ -2268,18 +2287,25 @@ body.is-editor-fullscreen .output-panel {
   cursor: pointer;
 }
 
-.run-assistant__composer-field .run-assistant__cancel {
-  right: 33px;
-  color: var(--color-text-muted);
-}
-
 .run-assistant__composer-field .run-assistant__send {
-  right: 5px;
+  width: 24px;
   color: var(--color-text-inverse, #fff);
 }
 
-.run-assistant__composer-field .run-assistant__cancel:hover:not(:disabled) {
-  color: var(--color-text);
+.run-assistant__composer-field .run-assistant__stop {
+  gap: 4px;
+  padding: 0 8px;
+  border: 1px solid var(--color-danger);
+  border-radius: 999px;
+  color: var(--color-danger);
+  font-size: 12px;
+  line-height: 1;
+}
+
+.run-assistant__composer-field .run-assistant__stop:hover:not(:disabled),
+.run-assistant__composer-field .run-assistant__stop:focus-visible {
+  background: var(--color-danger);
+  color: var(--color-text-inverse, #fff);
 }
 
 .run-assistant__composer-field .run-assistant__send:hover:not(:disabled) {
@@ -3034,9 +3060,51 @@ body.is-editor-fullscreen .output-panel {
    confirm/meta/export dialogs reuse those classes as their modal box. */
 .command-editor-view {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
+  align-items: stretch;
+  gap: 12px;
   height: 100%;
   min-height: 0;
+}
+
+.command-editor-view__assistant {
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  width: fit-content;
+  min-width: 44px;
+  max-width: min(calc(320px + 12px), calc(42vw + 12px));
+  min-height: 0;
+}
+
+.command-editor-view__assistant .assistant-panel--embedded {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 0;
+  /* Keep the app scrollport usable when the scrollbar is rendered as an
+     overlay along the editor's right edge. */
+  margin-right: 12px;
+}
+
+.command-editor-view__assistant .assistant-panel--embedded.assistant-panel--collapsed {
+  flex: 0 0 44px;
+  width: 44px;
+}
+
+.command-editor-view__loading-spinner {
+  display: inline-flex;
+  width: 16px;
+  height: 16px;
+  margin-bottom: 8px;
+  color: var(--color-primary);
+  animation: output-panel-spin 0.9s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .command-editor-view__loading-spinner {
+    animation: none;
+  }
 }
 
 .command-editor-view .command-form {
@@ -3044,6 +3112,7 @@ body.is-editor-fullscreen .output-panel {
   max-width: 1100px;
   max-height: none;
   flex: 1 1 auto;
+  min-width: 0;
   min-height: 0;
   /* No floating-card chrome inside the page — the view provides the frame. */
   border: none;
@@ -3590,7 +3659,7 @@ body.is-editor-fullscreen .output-panel {
 .command-form__tabs {
   display: flex;
   gap: 4px;
-  padding: 0 4px;
+  padding: 0 20px;
   border-bottom: 1px solid var(--color-border);
   flex-shrink: 0;
 }
@@ -3975,7 +4044,8 @@ input[type="number"]::-webkit-inner-spin-button {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 4px 4px 16px;
+  flex-wrap: wrap;
+  padding: 4px 20px 16px;
   margin-bottom: 8px;
 }
 
@@ -5798,10 +5868,21 @@ input[type="number"]::-webkit-inner-spin-button {
 .assistant-panel--embedded.assistant-panel--collapsed {
   flex-basis: 44px;
   width: 44px;
+  align-self: flex-start;
+  height: auto;
+  min-height: 0;
 }
 
 .assistant-panel--embedded .assistant-panel__messages {
   padding: 10px;
+}
+
+/* Inside an embedded rail, a collapsed panel should be a compact trigger —
+   not a full-height empty column with only its label at the top. */
+.assistant-panel--embedded .assistant-panel__collapsed-trigger {
+  height: auto;
+  padding: 10px 0 8px;
+  border-radius: 8px;
 }
 
 /* The one-line assistant composer already provides the compact height. */
@@ -5831,6 +5912,47 @@ input[type="number"]::-webkit-inner-spin-button {
      scrollable `.app-main` scroll instead of the fixed-height parent clipping
      the canvas (whose `.wf-editor` keeps a 480px usable floor). */
   min-height: 100%;
+}
+
+/* The workflow editor owns its assistant rail: it reserves layout space beside
+   the header + canvas instead of floating over the editor's right-edge
+   actions. Collapsed/expanded widths come from the shared embedded panel. */
+.editor-view__layout {
+  display: flex;
+  align-items: stretch;
+  gap: 12px;
+  min-height: 0;
+}
+
+.editor-view__main {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.editor-view__assistant {
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  width: fit-content;
+  min-width: 44px;
+  max-width: min(calc(320px + 12px), calc(42vw + 12px));
+  min-height: 0;
+}
+
+.editor-view__assistant .assistant-panel--embedded {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 0;
+  margin-right: 12px;
+}
+
+.editor-view__assistant
+  .assistant-panel--embedded.assistant-panel--collapsed {
+  flex: 0 0 44px;
+  width: 44px;
 }
 
 /* Editor section header: the dynamic title block on the left and the
@@ -6206,6 +6328,10 @@ input[type="number"]::-webkit-inner-spin-button {
 
 .wf-node--text {
   border-color: var(--color-accent);
+}
+
+.wf-node--inline {
+  border-color: var(--app-color-run);
 }
 
 .wf-node--parallel {
@@ -6884,6 +7010,82 @@ input[type="number"]::-webkit-inner-spin-button {
 
 .command-form--confirm > .command-form__title {
   padding: 20px 20px 0;
+}
+
+/* ---- Creation draft resume dialog --------------------------------------- */
+/* Same modal construction as ConfirmDialog, with a compact reverse-chronological
+   list so several interrupted drafts remain discoverable. */
+.creation-drafts {
+  width: min(500px, calc(100% - 32px));
+}
+
+.creation-drafts__list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 12px 0 0;
+  padding: 0 12px;
+  max-height: 280px;
+  overflow: auto;
+}
+
+.creation-drafts__item {
+  width: 100%;
+  justify-content: flex-start;
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  text-align: left;
+}
+
+.creation-drafts__item:hover {
+  background: var(--color-bg);
+  border-color: var(--color-border);
+}
+
+.creation-drafts__item-title {
+  color: var(--color-text);
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.creation-draft-transition {
+  position: fixed;
+  inset: 0;
+  z-index: 1250;
+  display: grid;
+  place-items: center;
+  background: rgba(15, 23, 42, 0.36);
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
+}
+
+.creation-draft-transition__card {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  padding: 12px 18px;
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  box-shadow: var(--shadow-md);
+  font-size: 14px;
+}
+
+.creation-draft-transition__spinner {
+  display: inline-flex;
+  width: 16px;
+  height: 16px;
+  color: var(--color-primary);
+  animation: output-panel-spin 0.9s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .creation-draft-transition__spinner {
+    animation: none;
+  }
 }
 
 .command-form__message {
@@ -8937,7 +9139,7 @@ input[type="number"]::-webkit-inner-spin-button {
   transition: background 0.15s;
 }
 .app-sidebar__update:hover {
-  background: var(--color-hover);
+  background: var(--app-sidebar-hover-bg);
 }
 
 .command-form--update {
@@ -9481,20 +9683,25 @@ input[type="number"]::-webkit-inner-spin-button {
 .http-server-indicator {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   width: 100%;
-  padding: 8px 10px;
+  padding: 10px 12px;
   border: 1px solid transparent;
   border-radius: 8px;
   background: transparent;
   color: var(--color-text);
-  font-size: 13px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
   cursor: pointer;
   text-align: left;
+  transition:
+    background 0.15s,
+    color 0.15s;
 }
 
 .http-server-indicator:hover {
-  background: var(--color-surface-hover);
+  background: var(--app-sidebar-hover-bg);
 }
 
 .http-server-indicator__icon {
@@ -9512,6 +9719,27 @@ input[type="number"]::-webkit-inner-spin-button {
 .http-server-indicator__toggle {
   display: inline-flex;
   flex-shrink: 0;
+}
+
+/* Keep the control and label on the same deterministic 20px line used by the
+   other sidebar rows; otherwise the browser's `normal` line height and the
+   larger standard switch make this hover highlight taller. */
+.http-server-indicator .toggle-switch {
+  width: 36px;
+  height: 20px;
+  margin: 0;
+  line-height: 1;
+}
+
+.http-server-indicator .toggle-switch__thumb {
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+}
+
+.http-server-indicator .toggle-switch.is-on .toggle-switch__thumb {
+  transform: translateX(16px);
 }
 
 /* --- Portal panel (createPortal to body, like the command palette). --- */
@@ -10553,6 +10781,78 @@ input[type="number"]::-webkit-inner-spin-button {
   background: var(--color-surface);
 }
 
+/* Named Interface pages inside the runner's Interface/Console shell. The
+   strip sits above the absolute-positioned widget panel so widget x/y
+   coordinates remain identical to a legacy single-page mini-app. */
+.miniapp-runner__interface {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min-content;
+  padding-top: 16px;
+}
+
+.miniapp-interface-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  overflow-x: auto;
+}
+
+.miniapp-interface-tab {
+  flex-shrink: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md, 8px);
+  padding: 5px 10px;
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.miniapp-interface-tab:hover {
+  color: var(--color-text);
+  background: var(--console-btn-hover-bg, var(--color-border));
+}
+
+.miniapp-interface-tab.is-active {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+/* Editor mirror of the runner's Interface pages: same outside-the-panel
+   placement, so the author sees exactly which widgets belong to the page. */
+.ma-canvas-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+  overflow-x: auto;
+}
+
+.ma-canvas-tab {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md, 8px);
+  padding: 4px 9px;
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ma-canvas-tab:hover {
+  color: var(--color-text);
+  background: var(--console-btn-hover-bg, var(--color-border));
+}
+
+.ma-canvas-tab.is-active {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
 /* Absolutely positioned widget slot. Inline style supplies left/top/width/
    height; this rule centers the widget card within its layout box. */
 .miniapp-runner__widget-slot {
@@ -10573,6 +10873,93 @@ input[type="number"]::-webkit-inner-spin-button {
   border: 1px solid var(--color-border);
   border-radius: 10px;
   background: var(--color-surface);
+}
+
+/* Whole-application resource tooltip, hosted by the reserved main-area strip.
+   The button is its own family (not `.btn`) because it is informational
+   chrome, not an action. */
+.proc-mix-metrics {
+  position: relative;
+  display: inline-flex;
+}
+
+.proc-mix-metrics__trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: help;
+}
+
+.proc-mix-metrics__trigger:hover,
+.proc-mix-metrics__trigger:focus-visible,
+.proc-mix-metrics.is-open .proc-mix-metrics__trigger {
+  color: var(--color-primary);
+}
+
+.proc-mix-metrics__tooltip {
+  position: absolute;
+  top: 30px;
+  left: 0;
+  z-index: 40;
+  min-width: 210px;
+  padding: 8px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface);
+  box-shadow: var(--shadow-sm);
+  color: var(--color-text);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.proc-mix-metrics__tooltip--error {
+  color: var(--color-danger);
+}
+
+.proc-mix-metrics__table {
+  border-collapse: collapse;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.proc-mix-metrics__table th,
+.proc-mix-metrics__table td {
+  padding: 2px 8px;
+  border-bottom: 1px solid var(--color-border);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.proc-mix-metrics__table th:first-child,
+.proc-mix-metrics__table td:first-child {
+  text-align: left;
+  padding-left: 0;
+}
+
+.proc-mix-metrics__table thead th {
+  color: var(--color-text-muted);
+  font-weight: 600;
+}
+
+.proc-mix-metrics__table tbody th {
+  font-weight: 600;
+}
+
+.proc-mix-metrics__table tr:last-child th,
+.proc-mix-metrics__table tr:last-child td {
+  border-bottom: none;
 }
 
 /* Button / toggle cards host a `.btn` or `.toggle-switch` control that
@@ -11408,6 +11795,25 @@ input[type="number"]::-webkit-inner-spin-button {
   display: flex;
   gap: 10px;
   flex-wrap: wrap;
+}
+
+/* Tab rows keep the label and its three compact controls on one line. The
+   input is the only shrinking item; icon buttons never wrap underneath it. */
+.ma-tabs-editor__row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: nowrap;
+}
+
+.ma-tabs-editor__row .input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 8px 10px;
+}
+
+.ma-tabs-editor__row .btn--icon {
+  flex-shrink: 0;
 }
 
 .ma-editor__row > .form-field {
@@ -12473,27 +12879,73 @@ input[type="number"]::-webkit-inner-spin-button {
   gap: 8px;
 }
 .assistant-panel__error-row .assistant-panel__error { margin: 0; }
+.assistant-panel__error-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+.assistant-panel__error-details { margin: 0; }
+.assistant-panel__error-details summary {
+  cursor: pointer;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  user-select: none;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.assistant-panel__error-details summary::-webkit-details-marker {
+  display: none;
+}
+.assistant-panel__error-raw {
+  margin: 4px 0 0;
+  padding: 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--color-text-muted);
+  max-height: 140px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
 .assistant-panel__composer { display:flex; flex-direction:column; padding:12px; border-top:1px solid var(--color-border); }
 .assistant-panel__composer-field { position:relative; }
 .assistant-panel__composer-field textarea { display:block; width:100%; min-height:36px; max-height:160px; padding-right:44px; overflow-y:auto; resize:none; }
-.assistant-panel__composer-field.is-generating textarea { padding-right:74px; }
-.assistant-panel__composer-field .assistant-panel__cancel,
+.assistant-panel__composer-field.is-generating textarea { padding-right:80px; }
+.assistant-panel__composer-field .assistant-panel__stop,
 .assistant-panel__composer-field .assistant-panel__send {
   position:absolute;
   bottom:5px;
+  right:5px;
   display:inline-flex;
   align-items:center;
   justify-content:center;
-  width:24px;
   height:24px;
   padding:0;
   border:none;
   background:transparent;
   cursor:pointer;
 }
-.assistant-panel__composer-field .assistant-panel__cancel { right:33px; color:var(--color-text-muted); }
-.assistant-panel__composer-field .assistant-panel__send { right:5px; color:var(--color-text-inverse, #fff); }
-.assistant-panel__composer-field .assistant-panel__cancel:hover:not(:disabled) { color:var(--color-text); }
+.assistant-panel__composer-field .assistant-panel__send { width:24px; color:var(--color-text-inverse, #fff); }
+.assistant-panel__composer-field .assistant-panel__stop {
+  gap:4px;
+  padding:0 8px;
+  border:1px solid var(--color-danger);
+  border-radius:999px;
+  color:var(--color-danger);
+  font-size:12px;
+  line-height:1;
+}
+.assistant-panel__composer-field .assistant-panel__stop:hover:not(:disabled),
+.assistant-panel__composer-field .assistant-panel__stop:focus-visible {
+  background:var(--color-danger);
+  color:var(--color-text-inverse, #fff);
+}
 .assistant-panel__composer-field .assistant-panel__send:hover:not(:disabled) {
   border: 1px solid var(--color-primary);
   border-radius: 999px;

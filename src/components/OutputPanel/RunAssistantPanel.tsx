@@ -7,10 +7,10 @@ import type {
 import { useTranslation } from "react-i18next";
 
 import {
-  CancelIcon,
   SendIcon,
   SidebarToggleIcon,
   SpinnerIcon,
+  StopIcon,
   TrashIcon,
   UserIcon,
 } from "../icons";
@@ -24,6 +24,10 @@ import {
   generateAssistantResponse,
   setAssistantRunAccess,
 } from "../../services/assistantService";
+import {
+  assistantErrorReason,
+  parseAssistantError,
+} from "../../utils/assistantErrors";
 import type {
   AssistantChatMessage,
   AssistantRunAccess,
@@ -59,65 +63,12 @@ function messageId(): string {
   return `run-assistant-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
-type AssistantBackendErrorCode =
-  | "disabled"
-  | "notConfigured"
-  | "noActiveProvider"
-  | "noActiveModel"
-  | "codexNotConfigured"
-  | "apiKeyMissing"
-  | "remoteNotAllowed"
-  | "authFailed"
-  | "network"
-  | "timeout"
-  | "provider"
-  | "invalidAssistantResponse"
-  | "inputTooLarge"
-  | "runSnapshotsDisabled"
-  | "runSnapshotObjectDenied";
-
-const ASSISTANT_ERROR_CODES: Record<string, AssistantBackendErrorCode> = {
-  ASSISTANT_DISABLED: "disabled",
-  ASSISTANT_NOT_CONFIGURED: "notConfigured",
-  ASSISTANT_NO_ACTIVE_PROVIDER: "noActiveProvider",
-  ASSISTANT_NO_ACTIVE_MODEL: "noActiveModel",
-  ASSISTANT_CODEX_NOT_CONFIGURED: "codexNotConfigured",
-  ASSISTANT_API_KEY_MISSING: "apiKeyMissing",
-  ASSISTANT_REMOTE_NOT_ALLOWED: "remoteNotAllowed",
-  ASSISTANT_AUTH_FAILED: "authFailed",
-  ASSISTANT_NETWORK: "network",
-  ASSISTANT_TIMEOUT: "timeout",
-  ASSISTANT_PROVIDER: "provider",
-  ASSISTANT_INVALID_RESPONSE: "invalidAssistantResponse",
-  ASSISTANT_INPUT_TOO_LARGE: "inputTooLarge",
-  ASSISTANT_RUN_SNAPSHOTS_DISABLED: "runSnapshotsDisabled",
-  ASSISTANT_RUN_SNAPSHOT_DENIED_FOR_OBJECT: "runSnapshotObjectDenied",
-};
-
 const MIN_RUN_ASSISTANT_WIDTH = 260;
 
 type RunConsentDecision = "unknown" | "allowed" | "denied";
 
 function errorToSessionError(error: unknown): AssistantSessionError {
-  if (typeof error === "string") {
-    const providerHttp = /^ASSISTANT_PROVIDER_HTTP_(\d{3})$/.exec(error);
-    if (providerHttp !== null) {
-      return { kind: "providerHttp", status: Number(providerHttp[1]) };
-    }
-    const matched = Object.keys(ASSISTANT_ERROR_CODES).find((code) =>
-      error.startsWith(code),
-    );
-    if (matched !== undefined) {
-      return ASSISTANT_ERROR_CODES[matched];
-    }
-  }
-  if (
-    error instanceof Error &&
-    error.message === "ASSISTANT_INPUT_TOO_LARGE"
-  ) {
-    return "inputTooLarge";
-  }
-  return "invalidResponse";
+  return parseAssistantError(error);
 }
 
 function ErrorText({
@@ -146,6 +97,9 @@ function ErrorText({
         })}
       </>
     );
+  }
+  if (error.kind === "invalidResponse") {
+    return <>{t("assistant.errors.invalidResponse")}</>;
   }
   return <>{t("assistant.backendCode", { code: error.code })}</>;
 }
@@ -683,9 +637,19 @@ export function RunAssistantPanel({
         ) : null}
         {error !== null ? (
           <div className="run-assistant__error-row" role="alert">
-            <p className="run-assistant__error selectable">
-              <ErrorText error={error} />
-            </p>
+            <div className="assistant-panel__error-body">
+              <p className="run-assistant__error selectable">
+                <ErrorText error={error} />
+              </p>
+              {assistantErrorReason(error) !== null ? (
+                <details className="assistant-panel__error-details">
+                  <summary>{t("assistant.errors.rawOutput")}</summary>
+                  <pre className="assistant-panel__error-raw selectable">
+                    {assistantErrorReason(error)}
+                  </pre>
+                </details>
+              ) : null}
+            </div>
             <button
               type="button"
               className="btn btn--ghost"
@@ -718,15 +682,16 @@ export function RunAssistantPanel({
 	            {isGenerating ? (
 	              <button
 	                type="button"
-	                className="run-assistant__cancel"
+	                className="run-assistant__stop"
 	                onClick={() => void cancelAssistantGeneration()}
-	                aria-label={t("common.cancel")}
-	                title={t("common.cancel")}
+	                aria-label={t("common.stop")}
+	                title={t("common.stop")}
 	              >
-	                <CancelIcon />
+	                <StopIcon />
+	                {t("common.stop")}
 	              </button>
 	            ) : null}
-            {draft.trim() !== "" ? (
+            {!isGenerating && draft.trim() !== "" ? (
               <button
                 type="button"
                 className="run-assistant__send"

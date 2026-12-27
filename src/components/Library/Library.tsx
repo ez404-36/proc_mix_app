@@ -11,7 +11,6 @@ import { useMiniAppStore } from "../../stores/miniappStore";
 import type { NewMiniAppInput } from "../../stores/miniappStore";
 import { useMiniAppWindowStore } from "../../stores/miniappWindowStore";
 import { buildMiniAppSeedsForPlatform } from "../../stores/miniappSeeds";
-import { useEditorDraftStore } from "../../stores/editorDraftStore";
 import { useScheduleStore } from "../../stores/scheduleStore";
 import { useUIStore } from "../../stores/uiStore";
 import { useWorkflowStore } from "../../stores/workflowStore";
@@ -46,6 +45,8 @@ import { MiniAppTemplateDialog } from "../MiniAppTemplateDialog";
 import { useLibraryFilters } from "../../hooks/useLibraryFilters";
 import { useCollapsedGroups } from "../../hooks/useCollapsedGroups";
 import { useLibraryEntityActions } from "../../hooks/useLibraryEntityActions";
+import { useCreationDraftPicker } from "../../hooks/useCreationDraftPicker";
+import { CreationDraftModal } from "../CreationDraftModal";
 import { LibraryEntityDialogs } from "./LibraryEntityDialogs";
 import { ALL_CATEGORIES, LibraryFilterBar } from "./LibraryFilterBar";
 import { CategoryGroupSection } from "./CategoryGroupSection";
@@ -776,11 +777,10 @@ function MiniAppsTab(): ReactElement {
   const { t } = useTranslation();
   const miniapps = useMiniAppStore((s) => s.miniapps);
   const hydrated = useMiniAppStore((s) => s.hydrated);
-  const setView = useUIStore((s) => s.setView);
-  const setMiniappEditorTarget = useUIStore((s) => s.setMiniappEditorTarget);
   const miniappsView = useUIStore((s) => s.miniappsView);
   const updateMiniappsView = useUIStore((s) => s.updateMiniappsView);
   const actions = useLibraryEntityActions();
+  const miniAppTabDrafts = useCreationDraftPicker("miniapp");
 
   const { query, setQuery, activeTags, setActiveTags, category, setCategory } =
     useLibraryFilters("miniapps");
@@ -919,8 +919,7 @@ function MiniAppsTab(): ReactElement {
   const compact = miniappsView.mode === "compact";
 
   const handleCreate = (): void => {
-    setMiniappEditorTarget({ mode: "create", miniappId: null });
-    setView("miniapp-editor");
+    miniAppTabDrafts.requestCreate();
   };
 
   return (
@@ -1037,6 +1036,16 @@ function MiniAppsTab(): ReactElement {
       )}
 
       <LibraryEntityDialogs actions={actions} />
+
+      <CreationDraftModal
+        open={miniAppTabDrafts.isOpen}
+        drafts={miniAppTabDrafts.drafts}
+        entityLabel={t("creationDrafts.entities.miniapp")}
+        getDraftTitle={miniAppTabDrafts.getDraftTitle}
+        onChoose={miniAppTabDrafts.chooseDraft}
+        onCreate={miniAppTabDrafts.createNew}
+        onClose={miniAppTabDrafts.close}
+      />
     </>
   );
 }
@@ -1053,12 +1062,6 @@ export function Library(): ReactElement {
   const setLibraryCategoryFilter = useUIStore(
     (s) => s.setLibraryCategoryFilter,
   );
-  const setView = useUIStore((s) => s.setView);
-  const setCommandEditorTarget = useUIStore((s) => s.setCommandEditorTarget);
-  const setCommandEditorDirty = useUIStore((s) => s.setCommandEditorDirty);
-  const setEditorWorkflowId = useUIStore((s) => s.setEditorWorkflowId);
-  const setMiniappEditorTarget = useUIStore((s) => s.setMiniappEditorTarget);
-  const setScheduleEditorTarget = useUIStore((s) => s.setScheduleEditorTarget);
 
   // Templates offered by the "From template" dialog, resolved for the host
   // platform on demand (see `handleOpenTemplateDialog`) rather than at app
@@ -1094,25 +1097,49 @@ export function Library(): ReactElement {
       ? libraryCategoryFilter
       : "";
 
+  const commandDrafts = useCreationDraftPicker(
+    "command",
+    effectiveCategoryFilter !== "" &&
+      effectiveCategoryFilter !== UNCATEGORIZED_FILTER
+      ? effectiveCategoryFilter
+      : undefined,
+  );
+  const workflowDrafts = useCreationDraftPicker(
+    "workflow",
+    effectiveCategoryFilter !== "" &&
+      effectiveCategoryFilter !== UNCATEGORIZED_FILTER
+      ? effectiveCategoryFilter
+      : undefined,
+  );
+  const scheduleDrafts = useCreationDraftPicker(
+    "schedule",
+    effectiveCategoryFilter !== "" &&
+      effectiveCategoryFilter !== UNCATEGORIZED_FILTER
+      ? effectiveCategoryFilter
+      : undefined,
+  );
+  const miniAppDrafts = useCreationDraftPicker(
+    "miniapp",
+    effectiveCategoryFilter !== "" &&
+      effectiveCategoryFilter !== UNCATEGORIZED_FILTER
+      ? effectiveCategoryFilter
+      : undefined,
+  );
+
   const handleNewCommand = (): void => {
-    setCommandEditorDirty(false);
-    setCommandEditorTarget({ mode: "create", commandId: null });
-    setView("command-editor");
+    commandDrafts.requestCreate();
   };
 
   const handleNewWorkflow = (): void => {
-    setEditorWorkflowId(null);
-    setView("editor");
+    workflowDrafts.requestCreate();
   };
 
   const handleNewSchedule = (): void => {
-    setScheduleEditorTarget({ mode: "create", scheduleId: null });
-    setView("scheduler-editor");
+    scheduleDrafts.requestCreate();
   };
 
   const handleNewMiniApp = (): void => {
-    setMiniappEditorTarget({ mode: "create", miniappId: null });
-    setView("miniapp-editor");
+    miniAppDrafts.requestCreate();
   };
 
   /**
@@ -1123,44 +1150,18 @@ export function Library(): ReactElement {
    * The "+ Создать" button + entity-type picker live in `LibraryByCategory`.
    */
   const handleCreateEntity = (type: LibraryEntityType): void => {
-    const initialCategory =
-      effectiveCategoryFilter !== "" &&
-      effectiveCategoryFilter !== UNCATEGORIZED_FILTER
-        ? effectiveCategoryFilter
-        : undefined;
     switch (type) {
       case "command":
-        setCommandEditorDirty(false);
-        setCommandEditorTarget({
-          mode: "create",
-          commandId: null,
-          initialCategory,
-        });
-        setView("command-editor");
+        commandDrafts.requestCreate();
         break;
       case "workflow":
-        // A fresh blank draft (never a leftover in-progress one), with the
-        // header category stamped into its metadata — the canvas's hydrate
-        // effect preserves a same-target draft, so seed it BEFORE navigating.
-        useEditorDraftStore.getState().startNewDraft(initialCategory);
-        setEditorWorkflowId(null);
-        setView("editor");
+        workflowDrafts.requestCreate();
         break;
       case "schedule":
-        setScheduleEditorTarget({
-          mode: "create",
-          scheduleId: null,
-          initialCategory,
-        });
-        setView("scheduler-editor");
+        scheduleDrafts.requestCreate();
         break;
       case "miniapp":
-        setMiniappEditorTarget({
-          mode: "create",
-          miniappId: null,
-          initialCategory,
-        });
-        setView("miniapp-editor");
+        miniAppDrafts.requestCreate();
         break;
     }
   };
@@ -1337,6 +1338,43 @@ export function Library(): ReactElement {
         templates={templates}
         onSelect={handleSelectTemplate}
         onCancel={() => setTemplateDialogOpen(false)}
+      />
+
+      <CreationDraftModal
+        open={commandDrafts.isOpen}
+        drafts={commandDrafts.drafts}
+        entityLabel={t("creationDrafts.entities.command")}
+        getDraftTitle={commandDrafts.getDraftTitle}
+        onChoose={commandDrafts.chooseDraft}
+        onCreate={commandDrafts.createNew}
+        onClose={commandDrafts.close}
+      />
+      <CreationDraftModal
+        open={workflowDrafts.isOpen}
+        drafts={workflowDrafts.drafts}
+        entityLabel={t("creationDrafts.entities.workflow")}
+        getDraftTitle={workflowDrafts.getDraftTitle}
+        onChoose={workflowDrafts.chooseDraft}
+        onCreate={workflowDrafts.createNew}
+        onClose={workflowDrafts.close}
+      />
+      <CreationDraftModal
+        open={scheduleDrafts.isOpen}
+        drafts={scheduleDrafts.drafts}
+        entityLabel={t("creationDrafts.entities.schedule")}
+        getDraftTitle={scheduleDrafts.getDraftTitle}
+        onChoose={scheduleDrafts.chooseDraft}
+        onCreate={scheduleDrafts.createNew}
+        onClose={scheduleDrafts.close}
+      />
+      <CreationDraftModal
+        open={miniAppDrafts.isOpen}
+        drafts={miniAppDrafts.drafts}
+        entityLabel={t("creationDrafts.entities.miniapp")}
+        getDraftTitle={miniAppDrafts.getDraftTitle}
+        onChoose={miniAppDrafts.chooseDraft}
+        onCreate={miniAppDrafts.createNew}
+        onClose={miniAppDrafts.close}
       />
 
     </div>

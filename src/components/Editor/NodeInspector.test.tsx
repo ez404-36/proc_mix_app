@@ -393,6 +393,34 @@ describe("NodeInspector modal", () => {
     expect(onNodeDataChange).toHaveBeenCalledWith("t1", { text: "Bye" });
   });
 
+  it("renders the inline-node editor and reports script edits", () => {
+    const node: WorkflowFlowNode = {
+      id: "i1",
+      type: "inline",
+      position: { x: 0, y: 0 },
+      data: { kind: "inline", inline: { script: "" } },
+    };
+    const { onNodeDataChange } = renderModal(node);
+    const textarea = screen.getByPlaceholderText(
+      i18n.t("editor.inspector.inline.scriptPlaceholder"),
+    ) as HTMLTextAreaElement;
+    // An empty script is invalid and marks the field aria-invalid.
+    expect(textarea.getAttribute("aria-invalid")).toBe("true");
+    // Editing reports the whole payload (name kept).
+    fireEvent.change(textarea, { target: { value: "cargo clean" } });
+    expect(onNodeDataChange).toHaveBeenCalledWith("i1", {
+      inline: { script: "cargo clean" },
+    });
+    // The display-name field edits the payload name.
+    const nameInput = screen.getByLabelText(
+      i18n.t("editor.inspector.inline.name"),
+    ) as HTMLInputElement;
+    fireEvent.change(nameInput, { target: { value: "Clean Rust" } });
+    expect(onNodeDataChange).toHaveBeenCalledWith("i1", {
+      inline: { script: "", name: "Clean Rust" },
+    });
+  });
+
   it("highlights an available variable reference in the text overlay", () => {
     // start → set(name) → txt. `${name}` is an available (known) variable, so
     // its reference is painted with the known (blue) class.

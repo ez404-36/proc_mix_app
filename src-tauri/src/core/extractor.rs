@@ -151,6 +151,8 @@ pub enum ExtractError {
     FixedWidthWidthsRequired,
     #[error("table column widths must be greater than zero")]
     FixedWidthInvalidWidths,
+    #[error("table column end positions must be increasing positive integers")]
+    FixedWidthInvalidEnds,
     #[error("unknown table column mode: {0}")]
     UnknownColumnMode(String),
     #[error("return field {0} is not present in the extracted fields")]
@@ -198,6 +200,7 @@ struct StepConfig<'a> {
     max_columns: Option<usize>,
     column_mode: Option<&'a str>,
     column_widths: &'a [usize],
+    column_ends: &'a [usize],
     fields: &'a [OutputFieldRecord],
 }
 
@@ -210,6 +213,7 @@ impl<'a> StepConfig<'a> {
             max_columns: step.max_columns,
             column_mode: step.column_mode.as_deref(),
             column_widths: &step.column_widths,
+            column_ends: &step.column_ends,
             fields: &step.fields,
         }
     }
@@ -511,6 +515,7 @@ pub fn extract(schema: &OutputSchemaRecord, stdout: &str) -> Result<ExtractedOut
             max_columns: schema.max_columns,
             column_mode: schema.column_mode.clone(),
             column_widths: schema.column_widths.clone(),
+            column_ends: schema.column_ends.clone(),
             fields: schema.fields.clone(),
             code: None,
         }])
@@ -899,6 +904,46 @@ fn fixed_width_ranges(columns: &[AutoColumn]) -> Vec<ColumnRange> {
     ranges
 }
 
+/// Infer explicit manual column ends from the same header/ruler/data
+/// calibration used by `fixedWidthAuto`. Intermediate ranges already carry
+/// exclusive ends; the final range is normally open-ended, so close it at
+/// the last inferred data atom's exclusive end.
+pub fn infer_fixed_width_layout(stdout: &str) -> Result<Vec<usize>, ExtractError> {
+    let lines: Vec<&str> = split_lines(stdout)
+        .into_iter()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    let Some((header_line, data_refs)) = lines.split_first() else {
+        return Err(ExtractError::FixedWidthHeaderRequired);
+    };
+    let header_line = *header_line;
+    let ruler = data_refs.first().and_then(|line| dash_ruler_spans(line));
+    let data_refs = if ruler.is_some() {
+        &data_refs[1..]
+    } else {
+        data_refs
+    };
+    let columns = infer_fixed_width_columns(header_line, ruler.as_deref(), data_refs);
+    let ranges = fixed_width_ranges(&columns);
+    let mut ends: Vec<usize> = ranges.iter().filter_map(|range| range.end).collect();
+    match ends.len() {
+        0 => return Err(ExtractError::FixedWidthHeaderRequired),
+        len if len + 1 == ranges.len() => {
+            let final_end = columns
+                .last()
+                .map(|column| column.span.end)
+                .unwrap_or_default();
+            if ends.last().is_some_and(|end| final_end <= *end) {
+                return Err(ExtractError::FixedWidthInvalidEnds);
+            }
+            ends.push(final_end);
+        }
+        len if len == ranges.len() => {}
+        _ => return Err(ExtractError::FixedWidthInvalidEnds),
+    }
+    Ok(ends)
+}
+
 /// Slice a line by character positions; a missing end means end-of-line.
 fn slice_chars(line: &str, range: ColumnRange) -> String {
     let chars = line.chars().skip(range.start);
@@ -927,6 +972,28 @@ fn slice_by_widths(line: &str, widths: &[usize]) -> Vec<String> {
             (start + width).min(chars.len())
         };
         cells.push(chars[start..end].iter().collect());
+        start = end;
+    }
+
+    cells
+}
+
+/// Slice a line by explicit exclusive end positions. The final boundary is
+/// authoritative, so trailing text after it is discarded; short lines produce
+/// empty trailing columns.
+fn slice_by_ends(line: &str, ends: &[usize]) -> Vec<String> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut cells = Vec::with_capacity(ends.len());
+    let mut start = 0;
+
+    for &end in ends {
+        let end = end.min(chars.len());
+        cells.push(
+            chars
+                .get(start..end)
+                .map(|cell| cell.iter().collect())
+                .unwrap_or_default(),
+        );
         start = end;
     }
 
@@ -1009,16 +1076,32 @@ fn parse_table(cfg: StepConfig, stdout: &str) -> Result<Vec<Value>, ExtractError
             (data_lines, header)
         }
         Some("fixedWidthManual") => {
-            if cfg.column_widths.is_empty() {
+            if cfg.column_widths.is_empty() && cfg.column_ends.is_empty() {
                 return Err(ExtractError::FixedWidthWidthsRequired);
             }
             if cfg.column_widths.contains(&0) {
                 return Err(ExtractError::FixedWidthInvalidWidths);
             }
-            let mut rows = lines
-                .iter()
-                .map(|l| slice_by_widths(l, cfg.column_widths))
-                .peekable();
+            if !cfg.column_ends.is_empty()
+                && cfg
+                    .column_ends
+                    .windows(2)
+                    .any(|ends| ends[0] == 0 || ends[0] >= ends[1])
+            {
+                return Err(ExtractError::FixedWidthInvalidEnds);
+            }
+            let manual_rows = if cfg.column_ends.is_empty() {
+                lines
+                    .iter()
+                    .map(|l| slice_by_widths(l, cfg.column_widths))
+                    .collect::<Vec<_>>()
+            } else {
+                lines
+                    .iter()
+                    .map(|l| slice_by_ends(l, cfg.column_ends))
+                    .collect::<Vec<_>>()
+            };
+            let mut rows = manual_rows.into_iter().peekable();
             let header = if cfg.has_header.unwrap_or(false) {
                 rows.next()
                     .map(|r| r.iter().map(|c| c.trim().to_string()).collect())
@@ -1222,6 +1305,7 @@ mod tests {
             max_columns: None,
             column_mode: None,
             column_widths: Vec::new(),
+            column_ends: Vec::new(),
             fields: Vec::new(),
             pipeline: Vec::new(),
             return_field: None,
@@ -1647,6 +1731,40 @@ mod tests {
     }
 
     #[test]
+    fn table_fixed_width_manual_uses_explicit_ends() {
+        let mut s = schema("table");
+        s.has_header = Some(true);
+        s.column_mode = Some("fixedWidthManual".into());
+        s.column_ends = vec![2, 7];
+        let out = extract(&s, "A Bbbbb Tail\n1 22    Extra\n3 44    Extra\n").unwrap();
+        let rows = out.return_value.as_array().unwrap();
+        assert_eq!(rows[0]["A"], Value::String("1".into()));
+        assert_eq!(rows[0]["Bbbbb"], Value::String("22".into()));
+    }
+
+    #[test]
+    fn table_fixed_width_manual_validates_explicit_ends() {
+        let mut s = schema("table");
+        s.has_header = Some(true);
+        s.column_mode = Some("fixedWidthManual".into());
+        s.column_ends = vec![10, 4];
+        assert_eq!(
+            extract(&s, "one row"),
+            Err(ExtractError::PipelineStep {
+                step: 0,
+                parser: "table".into(),
+                source: Box::new(ExtractError::FixedWidthInvalidEnds),
+            })
+        );
+    }
+
+    #[test]
+    fn infer_fixed_width_layout_closes_final_column() {
+        let ends = infer_fixed_width_layout("A Bbbbb Tail\n1 22   Extra\n3 44   More\n").unwrap();
+        assert_eq!(ends, vec![1, 7, 12]);
+    }
+
+    #[test]
     fn table_fixed_width_modes_validate_configuration() {
         let mut auto = schema("table");
         auto.column_mode = Some("fixedWidthAuto".into());
@@ -1814,6 +1932,7 @@ mod tests {
             max_columns: None,
             column_mode: None,
             column_widths: Vec::new(),
+            column_ends: Vec::new(),
             fields: Vec::new(),
             code: None,
         }
@@ -1829,6 +1948,7 @@ mod tests {
             max_columns: None,
             column_mode: None,
             column_widths: Vec::new(),
+            column_ends: Vec::new(),
             fields: Vec::new(),
             code: Some(code.into()),
         }

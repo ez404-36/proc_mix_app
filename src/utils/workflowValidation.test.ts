@@ -109,6 +109,52 @@ describe("validateWorkflow command binding", () => {
   });
 });
 
+describe("validateWorkflow inline nodes", () => {
+  it("flags an inline node with an empty script as an error", () => {
+    const graph = {
+      nodes: [
+        node("s", "start"),
+        node("i", "inline", { inline: { script: "   " } }),
+        node("e", "end"),
+      ],
+      edges: [edge("e1", "s", "i"), edge("e2", "i", "e")],
+    };
+    const result = validateWorkflow(graph);
+    expect(keys(result)).toContain("editor.validation.inlineEmptyScript");
+    expect(result.runnable).toBe(false);
+  });
+
+  it("flags an inline node with no payload and reports the label", () => {
+    const graph = {
+      nodes: [
+        node("s", "start"),
+        node("i", "inline", { label: "Cleanup" }),
+        node("e", "end"),
+      ],
+      edges: [edge("e1", "s", "i"), edge("e2", "i", "e")],
+    };
+    const result = validateWorkflow(graph);
+    const problem = result.problems.find(
+      (p) => p.key === "editor.validation.inlineEmptyScript",
+    );
+    expect(problem?.params?.label).toBe("Cleanup");
+  });
+
+  it("accepts an inline node with a script", () => {
+    const graph = {
+      nodes: [
+        node("s", "start"),
+        node("i", "inline", { inline: { script: "npm cache clean --force" } }),
+        node("e", "end"),
+      ],
+      edges: [edge("e1", "s", "i"), edge("e2", "i", "e")],
+    };
+    const result = validateWorkflow(graph);
+    expect(result.runnable).toBe(true);
+    expect(keys(result)).not.toContain("editor.validation.inlineEmptyScript");
+  });
+});
+
 describe("validateWorkflow edges", () => {
   it("flags a dangling edge as an error", () => {
     const graph = validGraph();

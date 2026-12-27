@@ -30,3 +30,14 @@ export async function previewExtraction(
     sampleStdout,
   });
 }
+
+/**
+ * Infer explicit manual fixed-width column ends from a stdout sample.
+ *
+ * The editor uses this when the user switches a table step to manual layout:
+ * the initial positions are calibrated by the backend's automatic algorithm,
+ * then become editable/frozen rather than being recalculated on every run.
+ */
+export async function inferFixedWidthLayout(sampleStdout: string): Promise<number[]> {
+  return invoke<number[]>("infer_fixed_width_layout", { sampleStdout });
+}

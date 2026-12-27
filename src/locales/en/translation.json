@@ -24,7 +24,20 @@
     "run": "Run",
     "save": "Save",
     "search": "Search",
+    "stop": "Stop",
     "apply": "Apply"
+  },
+  "selfMetrics": {
+    "trigger": "ProcMix resource usage",
+    "loading": "Reading resource usage…",
+    "unavailable": "Resource usage is unavailable",
+    "app": "ProcMix",
+    "children": "Child processes ({{count}})",
+    "table": {
+      "process": "Process",
+      "cpu": "CPU",
+      "ram": "RAM"
+    }
   },
   "appStartup": {
     "errorTitle": "App failed to start",
@@ -135,6 +148,22 @@
     "unsavedMessage": "You have unsaved changes. Leaving this form will discard them.",
     "unsavedConfirm": "Discard"
   },
+  "creationDrafts": {
+    "title": "{{entity}} draft",
+    "message": "A saved draft is available. Resume it, or create a new item.",
+    "listLabel": "Available drafts",
+    "create": "Create new",
+    "saveAndLeave": "Save draft",
+    "discard": "Delete draft",
+    "loading": "Opening draft…",
+    "untitled": "Untitled",
+    "entities": {
+      "command": "command",
+      "workflow": "workflow",
+      "schedule": "schedule",
+      "miniapp": "mini-app"
+    }
+  },
   "editor": {
     "title": "Editor",
     "subtitle": "Drag and drop command blocks to build workflows.",
@@ -191,12 +220,14 @@
       "text": "Text",
       "parallel": "Parallel",
       "join": "Join",
+      "inline": "Inline",
       "parallelBranches_one": "{{count}} branch",
       "parallelBranches_other": "{{count}} branches",
       "branchLabel": "branch {{n}}",
       "branchSlot": "Branch {{n}}",
       "newBranch": "New branch",
       "textEmpty": "No text yet",
+      "inlineEmpty": "No script yet",
       "then": "then",
       "else": "else",
       "yes": "yes",
@@ -217,6 +248,7 @@
     },
     "nodeDesc": {
       "command": "Runs the selected command.",
+      "inline": "Runs a script carried inside the node — no library command.",
       "condition": "Branches on exit code or a predicate: success / failure.",
       "switch": "Branches across several cases; the first match wins.",
       "loop": "Repeats the nested section a fixed count or while a condition holds.",
@@ -334,6 +366,7 @@
         "data": "Add variable assignments below.",
         "parser": "Transforms the previous node's output using a schema.",
         "text": "Compose text; the result becomes the node's output.",
+        "inline": "Runs a script carried inside the node itself.",
         "parallel": "Forks execution into concurrent branches.",
         "join": "Waits for every fork branch, then continues."
       },
@@ -345,6 +378,19 @@
         "incomingData": "Incoming data",
         "rawInput": "Raw output",
         "schemaInput": "Schema"
+      },
+      "inline": {
+        "name": "Name",
+        "namePlaceholder": "Optional display name",
+        "nameHint": "Shown as the console header when the node runs.",
+        "script": "Script",
+        "scriptPlaceholder": "Shell script to run, e.g. npm cache clean --force",
+        "scriptHint": "Right-click → \"Insert variable\" to reference an upstream data-flow variable. Empty script blocks Run.",
+        "shell": "Shell",
+        "defaultShell": "Default",
+        "workingDir": "Working directory",
+        "workingDirPlaceholder": "Leave empty to run in the home directory",
+        "workingDirHint": "Supports ${name} references to upstream variables."
       },
       "parallel": {
         "branches": "Branches",
@@ -406,6 +452,7 @@
       "noEnd": "Add at least one End node so the workflow can finish.",
       "endUnreachable": "No End node is reachable from Start.",
       "nodeMissingCommand": "Node \"{{label}}\" has no command assigned.",
+      "inlineEmptyScript": "Inline node \"{{label}}\" has an empty script.",
       "danglingEdge": "An edge (\"{{id}}\") connects to a node that no longer exists.",
       "conditionBranches": "Condition \"{{label}}\" should wire both the then and else branches.",
       "switchBranches": "Switch node \"{{label}}\" has unwired case or default branches.",
@@ -607,6 +654,7 @@
       "statusConfig": "Status (optional)",
       "source": "Source",
       "statusScriptHint": "Tip: if using Exact match, make your script print a single clean value (e.g. \"... | grep -q pattern && echo connected || echo disconnected\"). Contains/Regex modes work directly against raw output — no need to pre-clean it.",
+      "selfSourceHint": "Reads ProcMix and its child processes. Fields: totalCpuPercent, totalMemoryMiB, appCpuPercent, appMemoryMiB, descendantCpuPercent, descendantMemoryMiB, processCount. Table output columns: pid, name, cpu, rss_mib.",
       "intervalMs": "Poll interval (ms)",
       "intervalMsHint": "Minimum 1000 ms.",
       "testProbe": "Test probe now",
@@ -775,6 +823,17 @@
         "height": "Height"
       },
       "panelSize": "Panel size",
+      "tabs": {
+        "title": "Interface tabs",
+        "label": "Tab label",
+        "new": "Tab {{count}}",
+        "add": "Add tab",
+        "delete": "Delete tab",
+        "moveUp": "Move tab up",
+        "moveDown": "Move tab down",
+        "assignment": "Tab",
+        "allTabs": "All tabs"
+      },
       "panelSizeWidth": "Width",
       "panelSizeHeight": "Height",
       "saved": "Mini-app saved.",
@@ -937,7 +996,7 @@
       },
       "systemInfo": {
         "name": "System Info",
-        "description": "Live dashboard: uptime, CPU and memory gauges with threshold alerting, a disk table, a process log, and a configurable system report"
+        "description": "Tabbed dashboard: CPU and memory status, gauges, trends and process logs, network gaps, and a disk table"
       }
     },
     "fromTemplate": "From template",
@@ -987,6 +1046,11 @@
     },
     "deleteConfirmTitle": "Delete schedule?",
     "deleteConfirm": "Delete \"{{name}}\"? This stops its automatic runs. Past runs remain in History.",
+    "editor": {
+      "unsavedTitle": "Save draft?",
+      "unsavedMessage": "You have unsaved changes. Save the draft to continue later.",
+      "discard": "Don't save"
+    },
     "form": {
       "createTitle": "New schedule",
       "editTitle": "Edit schedule",
@@ -1500,12 +1564,12 @@
       "tableModes": {
         "delimited": "Delimited (current)",
         "fixedWidthAuto": "By width (automatic)",
-        "fixedWidthManual": "By width (manual)"
+        "fixedWidthManual": "By positions (manual)"
       },
       "fixedWidthAutoHint": "Detects columns from the header, a dashed ruler, and aligned rows. Requires the first row to be a header.",
-      "columnWidths": "Column widths",
-      "columnWidthsPlaceholder": "10, 16, 8, 9, 11, 23",
-      "columnWidthsHint": "Comma-separated character widths. The last column extends to end-of-line.",
+      "columnBoundaries": "Column boundaries",
+      "columnBoundariesPlaceholder": "4, 31, 38",
+      "columnBoundariesHint": "Character positions where each column ends. The next column starts immediately after that position; text after the last one is ignored.",
       "hasHeader": "First row is a header",
       "maxColumns": "Max columns",
       "maxColumnsPlaceholder": "no limit",
@@ -2357,7 +2421,8 @@
       "inputTooLarge": "The draft is too large to send.",
       "runSnapshotsDisabled": "The run result was not sent because “Allow run snapshots” is disabled in AI Assistant settings. Enable it and try again.",
       "runSnapshotObjectDenied": "The run result was not sent because access is denied for this object.",
-      "invalidResponse": "The assistant response could not be used."
+      "invalidResponse": "The assistant response could not be used.",
+      "rawOutput": "Model output"
     },
     "backendCode": "Assistant error: {{code}}.",
     "contractIssues": "The assistant returned an invalid response: {{issue}}.",

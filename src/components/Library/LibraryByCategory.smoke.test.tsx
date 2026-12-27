@@ -74,6 +74,7 @@ vi.mock("@arco-design/web-react", () => ({
 import "../../i18n";
 import { ContextMenuProvider } from "../ContextMenu";
 import { useCommandStore } from "../../stores/commandStore";
+import { useCreationDraftStore } from "../../stores/creationDraftStore";
 import { useMiniAppStore } from "../../stores/miniappStore";
 import { useMiniAppWindowStore } from "../../stores/miniappWindowStore";
 import { useScheduleStore } from "../../stores/scheduleStore";
@@ -390,11 +391,17 @@ describe("Library unified by-category mode", () => {
       fireEvent.click(screen.getByRole("option", { name: /^Command/ }));
     });
     expect(useUIStore.getState().currentView).toBe("command-editor");
-    expect(useUIStore.getState().commandEditorTarget).toEqual({
+    const target = useUIStore.getState().commandEditorTarget;
+    expect(target).toEqual({
       mode: "create",
       commandId: null,
+      // The crash-safe creation draft is created for the fresh form.
+      draftId: expect.any(String),
       initialCategory: "Build",
     });
+    expect(
+      useCreationDraftStore.getState().drafts[target?.draftId ?? ""]?.kind,
+    ).toBe("command");
   });
 
   it("+ Create with no specific category omits the pre-fill", async () => {
@@ -411,9 +418,17 @@ describe("Library unified by-category mode", () => {
 
     expect(useUIStore.getState().currentView).toBe("scheduler-editor");
     // `toEqual` is exact: no `initialCategory` key may be present.
-    expect(useUIStore.getState().scheduleEditorTarget).toEqual({
+    const target = useUIStore.getState().scheduleEditorTarget;
+    expect(target).toEqual({
       mode: "create",
       scheduleId: null,
+      // The crash-safe creation draft is created for the fresh form.
+      draftId: expect.any(String),
+      // `initialCategory` is explicitly undefined in the no-category flow.
+      initialCategory: undefined,
     });
+    expect(
+      useCreationDraftStore.getState().drafts[target?.draftId ?? ""]?.kind,
+    ).toBe("schedule");
   });
 });

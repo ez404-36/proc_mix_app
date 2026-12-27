@@ -1,6 +1,6 @@
 [package]
 name = "procmix"
-version = "0.17.0"
+version = "0.18.0"
 description = "ProcMix - cross-platform automation tool"
 authors = ["Zenkin Egor Andreevich"]
 edition = "2021"
@@ -83,6 +83,9 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = ["tray-icon", "image-png", "devtools"] }
 tauri-plugin-opener = "2"
+# Self-metrics probe for Mini-Apps: RSS + CPU usage of ProcMix and its child
+# process tree (webview/helper processes, long-running launched children).
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 # Temp batch file fed to `sftp` as a real (seekable, regular-file) stdin on the
 # password-auth path — a pipe stdin makes OpenSSH's `put` write a 0-byte remote
 # file. See `core::sftp::client::run_op`. Auto-deletes on drop.

@@ -1060,6 +1060,7 @@ mod tests {
             parser: None,
             text: None,
             join_node_id: None,
+            inline: None,
             position: NodePosition { x: 0.0, y: 0.0 },
         };
         let wf = WorkflowRecord {

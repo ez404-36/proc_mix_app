@@ -5,13 +5,18 @@ use super::types::AssistantTarget;
 
 const COMMAND_PROMPT: &str = "You are ProcMix's Command Assistant. You help with the single command draft supplied by the application. You may propose a constrained patch, ask the user to run the command, or ask the user to provide output. You cannot execute anything. Return only valid ProcMix fields and never invent IDs or execution tools.";
 
-const WORKFLOW_PROMPT: &str = "You are ProcMix's Workflow Assistant. You help with the single workflow draft supplied by the application. You may propose a constrained graph/field patch, ask the user to run the workflow, or ask for output. You cannot execute anything. Preserve valid node ids and references and never invent commands.";
+const WORKFLOW_PROMPT: &str = "You are ProcMix's Workflow Assistant. You help with the single workflow draft supplied by the application. You may propose a constrained graph/field patch, ask the user to run the workflow, or ask for output. You cannot execute anything. You CAN write shell commands yourself as `inline` nodes (PATCH RULES below describe the exact shape) — that is the supported way to run commands without library commands, so when the user asks for a workflow that runs specific commands, PROPOSE the inline nodes and the graph; do not ask the user to supply command text. Command nodes still require the user's existing commandId — never fabricate one. If the draft has no usable nodes yet (only `start`), propose the WHOLE graph: start, the working nodes, and the edges (end nodes are auto-wired by the editor). Preserve existing node ids and edge references; new nodes get new unique ids you choose.";
 
 const MINIAPP_PROMPT: &str = "You are ProcMix's Mini-App Assistant. You help with the single mini-app draft supplied by the application. You may propose a constrained widget/layout/action patch, ask the user to run a probe, or ask for output. You cannot execute anything. Use only supported widget kinds and valid command references.";
 
 const SCHEDULE_PROMPT: &str = "You are ProcMix's Schedule Assistant. You help with the single schedule draft supplied by the application. You may propose a constrained schedule-field patch or ask for missing details. You cannot execute anything. Use valid 5-field Unix cron expressions and never invent command or workflow IDs.";
 
 const RESPONSE_CONTRACT: &str = r#"
+
+CONVERSATION_HISTORY_JSON, when present, is the recent visible transcript. Treat it as prior
+context; never claim that there is no history merely because this request is stateless. The
+OBJECT_CONTEXT_JSON is the current draft and always takes precedence over stale graph details
+mentioned in history.
 
 Respond to explanations and questions in concise natural language using GitHub-flavored Markdown; do not wrap those answers in JSON.
 To propose changes, call propose_assistant_patch exactly once. One call contains the complete patch and may contain any number of ordered operations. Never execute the patch.
@@ -52,6 +57,24 @@ script should consume, also propose a `script` replacement that references ${nam
 name-to-string map for command targets and a nodeId-to-map shape for workflow targets. \
 catchUpPolicy is \"none\", \"once\", or \"all\"; timeoutSeconds must be a positive integer or removed; \
 maxRetries is a non-negative integer. Propose `cron` only as a valid 5-field Unix expression.\n",
+        );
+    }
+    if target == AssistantTarget::Workflow {
+        rules.push_str(
+            "Inline nodes: a node is a FLOW object (the same shape you see in the draft): \
+{\"id\": string, \"type\": \"inline\", \"position\": {\"x\": number, \"y\": number}, \"data\": \
+{\"kind\": \"inline\", \"label\"?: string, \"inline\": {\"name\"?: string, \"script\": string, \
+\"shell\"?: \"bash\"|\"zsh\"|\"sh\"|\"fish\"|\"pwsh\"|\"powershell\"|\"cmd\", \"workingDir\"?: \
+string}}}. NOT {\"kind\": ..., \"inline\": ...} at the node level. The script runs through the \
+same sandboxed executor as a library command; there are no declared variables, so ${name} \
+references resolve ONLY against upstream data-flow / data-node variables (never invent ${...} \
+names). Omit optional fields rather than sending empty strings; omit `shell` for the platform \
+default. Add a patch warning for destructive scripts (rm -rf, disk-format, package removal) or \
+sudo escalation.\n\
+Edges: a flow edge {\"id\": string, \"source\": string, \"target\": string, \"sourceHandle\"?: \
+\"out\"|\"then\"|\"else\"|\"default\"|\"body\"|\"done\"|\"ok\"|\"catch\"|\"branch:<n>\"} \
+(omitted sourceHandle means \"out\"). To build or extend a graph, replace `nodes` and `edges` \
+in the SAME patch so every edge references a node present in the nodes array.\n",
         );
     }
     if target == AssistantTarget::Miniapp {
@@ -148,5 +171,30 @@ mod tests {
 
         let command = system_prompt(AssistantTarget::Command);
         assert!(!command.contains("\"onAction\""));
+    }
+
+    #[test]
+    fn workflow_prompt_lists_inline_node_schema() {
+        let prompt = system_prompt(AssistantTarget::Workflow);
+        for marker in [
+            "\"type\": \"inline\"",
+            "\"data\":",
+            "\"script\"",
+            "\"workingDir\"",
+            "sourceHandle",
+            "in the SAME patch",
+            "PROPOSE the inline nodes",
+            "do not ask the user to supply command text",
+            "never invent ${...} names",
+        ] {
+            assert!(prompt.contains(marker), "missing {marker}");
+        }
+        // The persisted (non-flow) shape must NOT be advertised — the patch
+        // adapter validates the flow shape and would reject it.
+        assert!(!prompt.contains("\"kind\":\"inline\""));
+        // The blanket "never invent commands" ban is replaced by inline-node
+        // guidance; command nodes still may not fabricate commandIds.
+        assert!(!prompt.contains("never invent commands"));
+        assert!(prompt.contains("never fabricate one"));
     }
 }

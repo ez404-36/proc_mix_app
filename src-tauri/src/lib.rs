@@ -149,6 +149,11 @@ pub fn run() {
         .manage(Arc::new(
             crate::platform::quick_prompt::QuickPromptState::new(),
         ))
+        // Cached sysinfo snapshot for the built-in Mini-App self-metrics
+        // source. Reuse between polls is required for accurate CPU deltas.
+        .manage(Arc::new(
+            crate::commands::miniapps::MiniAppSelfMetricsState::new(),
+        ))
         .setup(|app| {
             // Initialise the SQLite-backed command library. `setup` is a
             // synchronous Tauri hook, so we block_on the async pool
@@ -356,6 +361,7 @@ pub fn run() {
             commands::fetch_utility_help,
             commands::parse_utility_flags,
             commands::preview_extraction,
+            commands::infer_fixed_width_layout,
             commands::list_commands,
             commands::upsert_command,
             commands::delete_command,
@@ -369,6 +375,7 @@ pub fn run() {
             commands::delete_miniapp,
             commands::run_miniapp_status_probe,
             commands::run_miniapp_http_probe,
+            commands::run_miniapp_self_metrics,
             commands::miniapp_notify,
             commands::open_miniapp_window,
             crate::platform::miniapp_window::get_miniapp_window_id,

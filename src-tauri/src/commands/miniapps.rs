@@ -23,11 +23,12 @@
 //! Every handler returns `Result<T, String>` and accesses the DB through
 //! `State<'_, DbPool>` (`pool.inner()`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use sysinfo::{Pid, ProcessesToUpdate, System};
 use tauri::{AppHandle, State};
 use tokio::sync::oneshot;
 
@@ -259,7 +260,238 @@ async fn resolve_status_command(
         StatusSourceRecord::Http(_) => {
             Err("status probe: http sources are handled by run_miniapp_http_probe".to_string())
         }
+        // Defensive unreachable-in-practice arm: a `self` status source is
+        // dispatched by the frontend to `run_miniapp_self_metrics`, exactly
+        // like HTTP sources. Fail loudly if a future caller bypasses that
+        // dispatch rather than silently running the wrong probe.
+        StatusSourceRecord::SelfMetrics => {
+            Err("status probe: self sources are handled by run_miniapp_self_metrics".to_string())
+        }
     }
+}
+
+// ===========================================================================
+// Built-in self metrics (ProcMix process tree)
+// ===========================================================================
+
+/// Shared `sysinfo` snapshot cache. Process CPU usage is calculated from the
+/// difference between two refreshes, so the state must live between IPC calls;
+/// recreating `System` on every probe would always report zero CPU. The inner
+/// value is `None` until the first probe succeeds (system APIs can fail on
+/// hardened platforms, and startup must not depend on them).
+#[derive(Default)]
+pub struct MiniAppSelfMetricsState {
+    system: std::sync::Mutex<Option<System>>,
+}
+
+impl MiniAppSelfMetricsState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+/// Upper bound on the process rows exposed through the probe's stdout tail.
+/// The table renderer itself caps at 200 rows; matching that here keeps the
+/// IPC payload bounded even for panels that do not render every process.
+const SELF_METRICS_MAX_PROCESS_ROWS: usize = 200;
+
+/// One bounded, table-ready process row. The name is normalized by the
+/// collector so the table's default whitespace parser can always read it.
+#[derive(Debug, Clone)]
+struct MiniAppProcessRow {
+    pid: u32,
+    name: String,
+    cpu_percent: f64,
+    memory_mib: f64,
+}
+
+/// Snapshot of the current process tree. CPU percentages use the OS-reported
+/// per-process delta and can exceed 100 across cores. Memory is RSS in bytes;
+/// the aggregate sums per-process RSS and therefore can double-count shared
+/// pages (documented to the user through the editor hint).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MiniAppSelfMetrics {
+    pid: u32,
+    process_count: u64,
+    descendant_process_count: u64,
+    app_cpu_percent: f64,
+    app_memory_bytes: u64,
+    descendants_cpu_percent: f64,
+    descendants_memory_bytes: u64,
+    total_cpu_percent: f64,
+    total_memory_bytes: u64,
+    total_memory_mib: f64,
+}
+
+/// Build a bounded, whitespace-safe process table for the Mini-App table
+/// widget. `pid`, `name`, `cpu` and `rss_mib` are intended as columns 0..3.
+fn self_metrics_stdout(rows: &[MiniAppProcessRow]) -> String {
+    let mut output = String::new();
+    for row in rows.iter().take(SELF_METRICS_MAX_PROCESS_ROWS) {
+        output.push_str(&row.pid.to_string());
+        output.push(' ');
+        output.push_str(&row.name);
+        output.push(' ');
+        output.push_str(&format!("{:.2}", row.cpu_percent));
+        output.push(' ');
+        output.push_str(&format!("{:.2}", row.memory_mib));
+        output.push('\n');
+    }
+    output
+}
+
+/// Refresh the shared snapshot and collect the current root + descendant
+/// processes. This is intentionally blocking and is invoked via
+/// `spawn_blocking` from the Tauri command: scanning `/proc` (or the platform
+/// equivalent) must not stall the async runtime.
+fn collect_self_metrics(
+    state: &MiniAppSelfMetricsState,
+) -> Result<(MiniAppSelfMetrics, Vec<MiniAppProcessRow>), String> {
+    let mut cached = state
+        .system
+        .lock()
+        .map_err(|_| "self metrics: system snapshot lock poisoned".to_string())?;
+    if cached.is_none() {
+        *cached = Some(System::new_all().map_err(|e| format!("self metrics: {e}"))?);
+    }
+    let Some(system) = cached.as_mut() else {
+        return Err("self metrics: system snapshot was not initialized".to_string());
+    };
+    system.refresh_processes(ProcessesToUpdate::All, true);
+
+    let root_pid = Pid::from_u32(std::process::id());
+    let mut children_by_parent: BTreeMap<Pid, Vec<Pid>> = BTreeMap::new();
+    for (pid, process) in system.processes() {
+        if let Some(parent) = process.parent() {
+            children_by_parent.entry(parent).or_default().push(*pid);
+        }
+    }
+
+    // Breadth-first traversal prevents cyclic/repeated parent metadata from
+    // turning into unbounded recursion. A missing root is an error: returning
+    // a "successful zero" would look exactly like an idle app.
+    system
+        .process(root_pid)
+        .ok_or_else(|| format!("self metrics: current process {root_pid} not found"))?;
+    let mut selected: Vec<Pid> = vec![root_pid];
+    let mut seen = HashSet::from([root_pid]);
+    let mut queue = VecDeque::from([root_pid]);
+    while let Some(parent) = queue.pop_front() {
+        for child in children_by_parent.get(&parent).into_iter().flatten() {
+            if seen.insert(*child) {
+                queue.push_back(*child);
+                selected.push(*child);
+            }
+        }
+    }
+
+    let mut rows = Vec::with_capacity(selected.len());
+    let mut app_cpu = 0.0_f64;
+    let mut app_memory = 0_u64;
+    let mut descendants_cpu = 0.0_f64;
+    let mut descendants_memory = 0_u64;
+    for pid in selected {
+        let Some(process) = system.process(pid) else {
+            continue;
+        };
+        let cpu = f64::from(process.cpu_usage());
+        let memory = process.memory();
+        let name = process
+            .name()
+            .to_string_lossy()
+            .replace(char::is_whitespace, "_");
+        rows.push(MiniAppProcessRow {
+            pid: pid.as_u32(),
+            name,
+            cpu_percent: cpu,
+            memory_mib: memory as f64 / (1024.0 * 1024.0),
+        });
+        if pid == root_pid {
+            app_cpu = cpu;
+            app_memory = memory;
+        } else {
+            descendants_cpu += cpu;
+            descendants_memory = descendants_memory.saturating_add(memory);
+        }
+    }
+    rows.sort_by(|a, b| {
+        b.memory_mib
+            .total_cmp(&a.memory_mib)
+            .then_with(|| a.pid.cmp(&b.pid))
+    });
+
+    let total_cpu = app_cpu + descendants_cpu;
+    let total_memory = app_memory.saturating_add(descendants_memory);
+    let metrics = MiniAppSelfMetrics {
+        pid: root_pid.as_u32(),
+        process_count: rows.len() as u64,
+        descendant_process_count: rows.len().saturating_sub(1) as u64,
+        app_cpu_percent: app_cpu,
+        app_memory_bytes: app_memory,
+        descendants_cpu_percent: descendants_cpu,
+        descendants_memory_bytes: descendants_memory,
+        total_cpu_percent: total_cpu,
+        total_memory_bytes: total_memory,
+        total_memory_mib: total_memory as f64 / (1024.0 * 1024.0),
+    };
+    Ok((metrics, rows))
+}
+
+fn metrics_fields(metrics: &MiniAppSelfMetrics) -> BTreeMap<String, serde_json::Value> {
+    let fields = [
+        ("pid", metrics.pid as f64),
+        ("processCount", metrics.process_count as f64),
+        (
+            "descendantProcessCount",
+            metrics.descendant_process_count as f64,
+        ),
+        ("appCpuPercent", metrics.app_cpu_percent),
+        ("appMemoryBytes", metrics.app_memory_bytes as f64),
+        (
+            "appMemoryMiB",
+            metrics.app_memory_bytes as f64 / (1024.0 * 1024.0),
+        ),
+        ("descendantCpuPercent", metrics.descendants_cpu_percent),
+        (
+            "descendantMemoryBytes",
+            metrics.descendants_memory_bytes as f64,
+        ),
+        (
+            "descendantMemoryMiB",
+            metrics.descendants_memory_bytes as f64 / (1024.0 * 1024.0),
+        ),
+        ("totalCpuPercent", metrics.total_cpu_percent),
+        ("totalMemoryBytes", metrics.total_memory_bytes as f64),
+        ("totalMemoryMiB", metrics.total_memory_mib),
+    ];
+    fields
+        .into_iter()
+        .map(|(name, value)| (name.to_string(), serde_json::Value::from(value)))
+        .collect()
+}
+
+/// Built-in Mini-App status source (`{ kind: "self" }`). Returns the metrics
+/// in `fields` and a bounded process table in `stdoutTail`
+/// (`pid name cpu rss_mib`). This never spawns a shell and never writes
+/// History; it is safe to poll from both the main window and standalone
+/// Mini-App windows because the CPU baseline lives in shared app state.
+#[tauri::command]
+pub async fn run_miniapp_self_metrics(
+    state: State<'_, Arc<MiniAppSelfMetricsState>>,
+) -> Result<StatusProbeResult, String> {
+    let state = state.inner().clone();
+    let (metrics, rows) = tokio::task::spawn_blocking(move || collect_self_metrics(&state))
+        .await
+        .map_err(|e| format!("self metrics task failed: {e}"))??;
+
+    Ok(StatusProbeResult {
+        status: "succeeded".to_string(),
+        exit_code: Some(0),
+        fields: metrics_fields(&metrics),
+        return_value: Some(serde_json::Value::from(metrics.total_cpu_percent)),
+        stdout_tail: Some(self_metrics_stdout(&rows)),
+    })
 }
 
 /// Map a terminal [`NodeOutcome`] into the probe result. `fields` /

@@ -43,7 +43,8 @@ export type OutputParserKind =
  *     whitespace runs used when no delimiter is set.
  *   - "fixedWidthAuto"   → infer character ranges from the header, an
  *     optional dashed ruler line, and the aligned data.
- *   - "fixedWidthManual" → slice each line using `columnWidths`.
+ *   - "fixedWidthManual" → slice each line at `columnWidths`-derived
+ *     character boundaries.
  */
 export type OutputTableColumnMode =
   | "delimited"
@@ -103,10 +104,20 @@ export interface OutputPipelineStep {
   /** How a table finds its column boundaries. Defaults to "delimited". */
   columnMode?: OutputTableColumnMode;
   /**
-   * Character widths for fixedWidthManual. The final width extends to
-   * end-of-line, so the last value is never truncated.
+   * Legacy contiguous character widths for fixedWidthManual. The first
+   * width is the exclusive end of column 1, the next is the exclusive end
+   * of column 2, and so on. The final width extends to end-of-line, so the
+   * last value is never truncated. New schemas use `columnEnds` instead.
    */
   columnWidths?: number[];
+  /**
+   * Exclusive character positions where every fixedWidthManual column
+   * ends, including the last one. The next column starts immediately after
+   * its preceding end; text after the final end is ignored. These positions
+   * replace `columnWidths` and preserve an explicitly entered final
+   * boundary.
+   */
+  columnEnds?: number[];
   /**
    * User-written `function parse(data) { … }` source (javascript parser).
    * Ignored by every other parser kind. Executed in a sandboxed JS engine

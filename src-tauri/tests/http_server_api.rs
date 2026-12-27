@@ -121,6 +121,7 @@ fn workflow(id: &str, command_id: &str, api_slug: &str) -> WorkflowRecord {
         parser: None,
         text: None,
         join_node_id: None,
+        inline: None,
         position: NodePosition { x: 0.0, y: 0.0 },
     };
     let edge = |eid: &str, src: &str, tgt: &str| WorkflowEdgeRecord {

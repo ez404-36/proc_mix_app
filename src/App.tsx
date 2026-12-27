@@ -32,6 +32,7 @@ import { History } from "./components/History";
 import { Settings } from "./components/Settings";
 import { Plugins } from "./components/Plugins";
 import { CommandPalette } from "./components/CommandPalette";
+import { ProcMixSelfMetricsTooltip } from "./components/ProcMixSelfMetricsTooltip";
 import { HttpServerPanel } from "./components/HttpServerPanel";
 import { EnvManager } from "./components/EnvManager";
 import { OutputPanel } from "./components/OutputPanel";
@@ -40,6 +41,7 @@ import {
   HistoryIcon,
   HomeIcon,
   LibraryIcon,
+  SpinnerIcon,
   PluginsIcon,
   SettingsIcon,
   SidebarToggleIcon,
@@ -132,6 +134,12 @@ function renderView(view: View): ReactElement {
 function App(): ReactElement {
   const { t } = useTranslation();
   const currentView = useUIStore((s) => s.currentView);
+  const creationDraftTransitionId = useUIStore(
+    (s) => s.creationDraftTransitionId,
+  );
+  const endCreationDraftTransition = useUIStore(
+    (s) => s.endCreationDraftTransition,
+  );
   // Route sidebar navigation through `requestNavigation` (not `setView`)
   // so leaving a dirty command editor triggers the unsaved-changes guard
   // instead of silently discarding edits.
@@ -181,6 +189,17 @@ function App(): ReactElement {
     return () => window.removeEventListener("keydown", handler);
   }, [togglePalette]);
 
+  // The destination editor may spend a frame or two resolving IPC-backed
+  // defaults. Keep one app-level acknowledgement so a selected draft always
+  // gives immediate, visible feedback instead of seeming ignored.
+  useEffect(() => {
+    if (creationDraftTransitionId === null) return;
+    // Editors normally clear this after their draft commit. Keep a failsafe
+    // for invalid target teardown / IPC failure so the overlay cannot trap UI.
+    const timer = window.setTimeout(endCreationDraftTransition, 10_000);
+    return () => window.clearTimeout(timer);
+  }, [creationDraftTransitionId, endCreationDraftTransition]);
+
   const handleCycleTheme = (): void => {
     const idx = THEME_CYCLE.indexOf(theme);
     const next = THEME_CYCLE[(idx + 1) % THEME_CYCLE.length];
@@ -208,14 +227,16 @@ function App(): ReactElement {
             }`}
           >
             <div className="app-sidebar__brand">
-              <img
-                className="app-sidebar__brand-logo"
-                src={logoUrl}
-                alt=""
-                aria-hidden="true"
-                width={24}
-                height={24}
-              />
+              {!sidebarCollapsed && (
+                <img
+                  className="app-sidebar__brand-logo"
+                  src={logoUrl}
+                  alt=""
+                  aria-hidden="true"
+                  width={24}
+                  height={24}
+                />
+              )}
               {!sidebarCollapsed && (
                 <span className="app-sidebar__brand-text">
                   {t("common.appName")}
@@ -324,6 +345,9 @@ function App(): ReactElement {
             </div>
           </aside>
           <main className="app-main">
+            <div className="app-main__metrics-bar">
+              <ProcMixSelfMetricsTooltip />
+            </div>
             <Suspense
               fallback={
                 <div className="empty-state">{t("common.loading")}</div>
@@ -333,6 +357,20 @@ function App(): ReactElement {
             </Suspense>
           </main>
         </div>
+        {creationDraftTransitionId !== null ? (
+          <div
+            className="creation-draft-transition"
+            role="status"
+            aria-live="polite"
+          >
+            <span className="creation-draft-transition__card">
+              <span className="creation-draft-transition__spinner">
+                <SpinnerIcon />
+              </span>
+              {t("creationDrafts.loading")}
+            </span>
+          </div>
+        ) : null}
         <CommandPalette />
         <OutputPanel />
         {/* App-global singleton — see AdminPasswordPrompt.tsx. Must be

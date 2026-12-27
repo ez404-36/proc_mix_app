@@ -282,6 +282,36 @@ describe("flowToWorkflow round-trip", () => {
     }
   });
 
+  it("preserves an inline node's payload through a flow round-trip", () => {
+    const inlineNode: WorkflowNode = {
+      id: "in",
+      kind: "inline",
+      label: "Clean npm cache",
+      inline: {
+        name: "npm clean",
+        script: "npm cache clean --force",
+        shell: "bash",
+        workingDir: "${projectDir}",
+      },
+      position: { x: 5, y: 5 },
+    };
+    const wf: Workflow = {
+      ...sampleWorkflow(),
+      nodes: [inlineNode],
+      edges: [],
+    };
+    const { nodes, edges } = workflowToFlow(wf);
+    // The node data carries the payload verbatim for the inspector.
+    expect(nodes[0]?.data.inline).toEqual(inlineNode.inline);
+    const back = flowToWorkflow(
+      { name: wf.name, tags: wf.tags },
+      nodes,
+      edges,
+    );
+    const persisted = back.nodes.find((n) => n.id === "in");
+    expect(persisted).toEqual(inlineNode);
+  });
+
   it("round-trips a switch case:<id> branch through the source handle", () => {
     const nodes: WorkflowFlowNode[] = [
       { id: "sw", type: "switch", position: { x: 0, y: 0 }, data: { kind: "switch" } },

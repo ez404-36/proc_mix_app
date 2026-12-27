@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo } from "react";
 import type { ReactElement } from "react";
+import { useTranslation } from "react-i18next";
 import { useUIStore } from "../../stores/uiStore";
+import { useCreationDraftStore } from "../../stores/creationDraftStore";
 import { useScheduleStore } from "../../stores/scheduleStore";
+import { ConfirmDialog } from "../ConfirmDialog";
 import { ScheduleForm } from "./ScheduleForm";
 
 /**
@@ -17,11 +20,23 @@ import { ScheduleForm } from "./ScheduleForm";
  * route after reload) bounces back to the Schedules tab.
  */
 export function ScheduleEditor(): ReactElement | null {
+  const { t } = useTranslation();
   const target = useUIStore((s) => s.scheduleEditorTarget);
   const schedules = useScheduleStore((s) => s.schedules);
   const setScheduleEditorTarget = useUIStore((s) => s.setScheduleEditorTarget);
   const setLibraryTab = useUIStore((s) => s.setLibraryTab);
-  const setView = useUIStore((s) => s.setView);
+  const requestNavigation = useUIStore((s) => s.requestNavigation);
+  const setScheduleEditorDirty = useUIStore(
+    (s) => s.setScheduleEditorDirty,
+  );
+  const pendingNavigation = useUIStore((s) => s.pendingNavigation);
+  const confirmPendingNavigation = useUIStore(
+    (s) => s.confirmPendingNavigation,
+  );
+  const cancelPendingNavigation = useUIStore(
+    (s) => s.cancelPendingNavigation,
+  );
+  const removeDraft = useCreationDraftStore((s) => s.removeDraft);
 
   // Resolve the schedule to edit from its id so we always render the freshest
   // version. `create` mode resolves to `null` (a blank form).
@@ -39,30 +54,64 @@ export function ScheduleEditor(): ReactElement | null {
     target === null ||
     (target.mode === "edit" &&
       (target.scheduleId === null || schedule === null));
+  const isCreationDraft =
+    target !== null && target.mode === "create" && target.draftId !== undefined;
 
   useEffect(() => {
     if (targetInvalid) {
       setScheduleEditorTarget(null);
-      setView("library");
+      setScheduleEditorDirty(false);
       setLibraryTab("schedules");
+      requestNavigation("library");
     }
-  }, [targetInvalid, setScheduleEditorTarget, setLibraryTab, setView]);
+  }, [
+    targetInvalid,
+    setScheduleEditorTarget,
+    setScheduleEditorDirty,
+    setLibraryTab,
+    requestNavigation,
+  ]);
 
   const handleClose = useCallback((): void => {
-    setScheduleEditorTarget(null);
-    setView("library");
+    requestNavigation("library");
     setLibraryTab("schedules");
-  }, [setScheduleEditorTarget, setLibraryTab, setView]);
+  }, [requestNavigation, setLibraryTab]);
 
   if (targetInvalid || target === null) return null;
 
   return (
-    <ScheduleForm
-      schedule={schedule}
-      initialCategory={
-        target.mode === "create" ? target.initialCategory : undefined
-      }
-      onClose={handleClose}
-    />
+    <>
+      <ScheduleForm
+        schedule={schedule}
+        draftId={target.mode === "create" ? target.draftId : undefined}
+        initialCategory={
+          target.mode === "create" ? target.initialCategory : undefined
+        }
+        onClose={handleClose}
+        onDirtyChange={setScheduleEditorDirty}
+      />
+      <ConfirmDialog
+        open={pendingNavigation !== null}
+        title={t("scheduler.editor.unsavedTitle")}
+        message={t("scheduler.editor.unsavedMessage")}
+        confirmLabel={
+          isCreationDraft
+            ? t("creationDrafts.discard")
+            : t("scheduler.editor.discard")
+        }
+        danger
+        onConfirm={() => {
+          if (target?.mode === "create" && target.draftId !== undefined) {
+            removeDraft(target.draftId);
+          }
+          confirmPendingNavigation();
+        }}
+        extraAction={{
+          label: t("creationDrafts.saveAndLeave"),
+          onClick: confirmPendingNavigation,
+        }}
+        onCancel={cancelPendingNavigation}
+      />
+    </>
   );
 }

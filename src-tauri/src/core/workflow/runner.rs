@@ -20,10 +20,11 @@ use crate::core::executor::{
     self, CapturedLine, CapturedStream, ExecuteRequest, ExecutorState, NodeOutcome, RunOptions,
     TerminalStatus,
 };
+use crate::core::shells;
 use crate::core::workflow_condition::EvalContext;
 use crate::storage::commands::CommandRecord;
 use crate::storage::workflows::{
-    RetryConfigRecord, WorkflowEdgeRecord, WorkflowNodeRecord, WorkflowRecord,
+    InlineScriptRecord, RetryConfigRecord, WorkflowEdgeRecord, WorkflowNodeRecord, WorkflowRecord,
 };
 
 use super::dataflow::{
@@ -97,9 +98,12 @@ struct RunContext<'a> {
     capture_output: bool,
 }
 
-/// Run a single command node: build the request, spawn it through the
-/// executor with a completion channel, and await the terminal outcome
-/// while concurrently watching the run's `cancel` token.
+/// Spawn a fully-built execution request through the executor with a
+/// completion channel and await the terminal outcome while concurrently
+/// watching the run's `cancel` token. Shared by every executing node kind
+/// (`command`-bearing and `inline`) — the caller owns building the
+/// [`ExecuteRequest`] (and its `execution_id`) so the per-kind payload
+/// differences stay at the call site.
 ///
 /// Cancellation is handled HERE, not by the caller, so the in-flight
 /// child is actually killed rather than orphaned: on a cancel signal we
@@ -116,17 +120,18 @@ struct RunContext<'a> {
 /// lock across an await; it observes the token and calls `cancel_execution`
 /// (which takes the executor lock briefly and releases it) as a normal call.
 #[allow(clippy::too_many_arguments)]
-async fn run_command_node<R: Runtime>(
+async fn run_execution_node<R: Runtime>(
     app: &AppHandle<R>,
     executor_state: Arc<ExecutorState>,
-    cmd: &CommandRecord,
     node_id: &str,
+    request: ExecuteRequest,
     ctx: RunContext<'_>,
-    variable_values: BTreeMap<String, String>,
-    working_dir_override: Option<String>,
     cancel: &CancellationToken,
 ) -> Result<NodeOutcome, WorkflowError> {
-    let execution_id = uuid::Uuid::new_v4().to_string();
+    let execution_id = request
+        .execution_id
+        .clone()
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let (tx, mut rx) = oneshot::channel::<NodeOutcome>();
 
     emit_unless_silent(
@@ -140,29 +145,14 @@ async fn run_command_node<R: Runtime>(
         },
     );
 
-    // A workflow node mirrors a direct library run, but tags every
-    // `execution-event` with the workflow run id so the frontend routes the
-    // node's output into the aggregated workflow process instead of a
-    // standalone terminal entry. A streaming run (live UI) builds the
-    // aggregate console from those events and needs no per-node buffer; a
-    // scheduled fire has no UI, so it asks each node to buffer its output and
-    // the traversal assembles the aggregate log for history. A SILENT
-    // (planned) fire also suppresses each node's `execution-event`s.
-    let req = ExecuteRequest::for_command(
-        cmd,
-        RunOptions {
-            execution_id: execution_id.clone(),
-            variable_values,
-            workflow_run_id: Some(ctx.run_id.to_string()),
-            timeout_override: None,
-            working_dir_override,
-            capture_output: ctx.capture_output,
-            silent: ctx.silent,
-        },
-    );
-    executor::spawn_execution_with_completion(app.clone(), executor_state.clone(), req, Some(tx))
-        .await
-        .map_err(|e| WorkflowError::Spawn(node_id.to_string(), e))?;
+    executor::spawn_execution_with_completion(
+        app.clone(),
+        executor_state.clone(),
+        request,
+        Some(tx),
+    )
+    .await
+    .map_err(|e| WorkflowError::Spawn(node_id.to_string(), e))?;
 
     // Race the node's natural completion against a cancel signal. On
     // cancel we kill the running execution and then await its terminal
@@ -181,6 +171,160 @@ async fn run_command_node<R: Runtime>(
             outcome.map_err(|_| WorkflowError::LostOutcome(node_id.to_string()))
         }
     }
+}
+
+/// Run an `inline` workflow node: validate its payload, merge the run's
+/// variable layers (persistent vars + upstream data-flow + `${ref}`-sources)
+/// into the executor's variable map, then spawn the script through the SAME
+/// sandboxed executor path a library command takes (no direct `Command`
+/// spawn). Emits `NodeStarted` / `NodeFinished`, maps a cancellation to
+/// `WorkflowError::Cancelled`, overwrites `data_flow` with the outcome's
+/// extracted fields (always empty — inline nodes declare no output schema),
+/// and appends the captured output under the node's display name.
+///
+/// Returns the terminal [`NodeOutcome`] so the traversal can carry it as the
+/// next node's `prev` (downstream `data` / `parser` nodes can read its exit
+/// code and raw output).
+/// Build the [`RunOptions`] shared by every executing node kind: the node's
+/// execution id, its resolved variable values, and the caller's capture /
+/// silent / run-tagging knobs. The per-kind payload differences live in the
+/// [`ExecuteRequest`] constructors; this stays identical for every kind.
+fn node_run_options(
+    ctx: RunContext<'_>,
+    execution_id: String,
+    variable_values: BTreeMap<String, String>,
+    working_dir_override: Option<String>,
+) -> RunOptions {
+    RunOptions {
+        execution_id,
+        variable_values,
+        workflow_run_id: Some(ctx.run_id.to_string()),
+        timeout_override: None,
+        working_dir_override,
+        capture_output: ctx.capture_output,
+        silent: ctx.silent,
+    }
+}
+
+/// Emit the `NodeFinished` event for an executing node and map a cancelled
+/// outcome to [`WorkflowError::Cancelled`]. Shared by every executing node
+/// kind so the terminal bookkeeping lives in ONE place (a new kind must not
+/// be able to forget the event or the cancel mapping).
+fn finish_execution_node<R: Runtime>(
+    app: &AppHandle<R>,
+    ctx: RunContext<'_>,
+    node_id: &str,
+    outcome: NodeOutcome,
+) -> Result<NodeOutcome, WorkflowError> {
+    emit_unless_silent(
+        app,
+        ctx.silent,
+        &WorkflowEvent::NodeFinished {
+            run_id: ctx.run_id.to_string(),
+            workflow_id: ctx.workflow_id.to_string(),
+            node_id: node_id.to_string(),
+            exit_code: outcome.exit_code,
+        },
+    );
+    if outcome.status == TerminalStatus::Cancelled {
+        return Err(WorkflowError::Cancelled);
+    }
+    Ok(outcome)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_inline_node<R: Runtime>(
+    app: &AppHandle<R>,
+    executor_state: &Arc<ExecutorState>,
+    node: &WorkflowNodeRecord,
+    prev: Option<&PrevOutcome>,
+    data_flow: &mut BTreeMap<String, String>,
+    vars: &BTreeMap<String, String>,
+    ctx: RunContext<'_>,
+    cancel: &CancellationToken,
+    capture: &mut Option<Vec<CapturedLine>>,
+    loop_item: Option<&str>,
+) -> Result<NodeOutcome, WorkflowError> {
+    let inline = node.inline.as_ref().ok_or_else(|| {
+        WorkflowError::InvalidInlineNode(node.id.clone(), "missing inline payload".to_string())
+    })?;
+    validate_inline_payload(node.id.clone(), inline)?;
+
+    // Inline nodes declare no variables of their own, so the merged map is
+    // exactly what `${name}` references in the script may resolve against:
+    // persistent data-node vars, then upstream data-flow fields, then any
+    // per-node `${ref}`-sources. `prev` and the sources are honoured exactly
+    // like a command-bearing node (identical layering, identical "run from
+    // this node" seeding), so an inline node cannot resolve a value a command
+    // node in the same spot could not.
+    let values = resolve_variable_values(
+        &node.variable_sources,
+        None,
+        prev,
+        data_flow,
+        vars,
+        loop_item,
+    );
+
+    let execution_id = uuid::Uuid::new_v4().to_string();
+    let request = ExecuteRequest::for_inline(
+        &inline.script,
+        inline.shell.as_deref(),
+        inline.working_dir.as_deref(),
+        // The node's literal working dir (itself `${ref}`-templated) is
+        // carried by the payload; no per-run override exists for inline.
+        node_run_options(ctx, execution_id, values, None),
+    );
+
+    let outcome =
+        run_execution_node(app, executor_state.clone(), &node.id, request, ctx, cancel).await?;
+    let outcome = finish_execution_node(app, ctx, &node.id, outcome)?;
+
+    *data_flow = extracted_to_values(&outcome);
+    append_node_capture(capture, &inline_display_name(node, inline), &outcome);
+    Ok(outcome)
+}
+
+/// Validate an inline node's payload before spawning: the script must be
+/// non-empty (after trimming) and an explicit shell must be one of the known
+/// logical identifiers. Kept separate so tests can cover the rules without a
+/// full traversal.
+fn validate_inline_payload(
+    node_id: String,
+    inline: &InlineScriptRecord,
+) -> Result<(), WorkflowError> {
+    if inline.script.trim().is_empty() {
+        return Err(WorkflowError::InvalidInlineNode(
+            node_id,
+            "empty script".to_string(),
+        ));
+    }
+    if let Some(shell) = inline.shell.as_deref() {
+        if !shells::is_known_shell(shell) {
+            return Err(WorkflowError::InvalidInlineNode(
+                node_id,
+                format!("unknown shell {shell:?}"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The aggregate console header for an inline node's captured output:
+/// payload `name` → node `label` → `"inline"`.
+fn inline_display_name(node: &WorkflowNodeRecord, inline: &InlineScriptRecord) -> String {
+    // An EMPTY name/label counts as absent (a blank `▶ ` header is worse than
+    // the fallback).
+    let non_empty = |value: &Option<String>| {
+        value
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    non_empty(&inline.name)
+        .or_else(|| non_empty(&node.label))
+        .unwrap_or_else(|| "inline".to_string())
 }
 
 /// Append a command-bearing node's captured output to the run's aggregate
@@ -311,32 +455,14 @@ async fn run_command_bearing_node<R: Runtime>(
             vars,
             loop_item,
         );
-        let outcome = run_command_node(
-            app,
-            executor_state.clone(),
+        let execution_id = uuid::Uuid::new_v4().to_string();
+        let request = ExecuteRequest::for_command(
             cmd,
-            &node.id,
-            ctx,
-            values,
-            working_dir_override.clone(),
-            cancel,
-        )
-        .await?;
-
-        emit_unless_silent(
-            app,
-            ctx.silent,
-            &WorkflowEvent::NodeFinished {
-                run_id: ctx.run_id.to_string(),
-                workflow_id: ctx.workflow_id.to_string(),
-                node_id: node.id.clone(),
-                exit_code: outcome.exit_code,
-            },
+            node_run_options(ctx, execution_id, values, working_dir_override.clone()),
         );
-
-        if outcome.status == TerminalStatus::Cancelled {
-            return Err(WorkflowError::Cancelled);
-        }
+        let outcome =
+            run_execution_node(app, executor_state.clone(), &node.id, request, ctx, cancel).await?;
+        let outcome = finish_execution_node(app, ctx, &node.id, outcome)?;
 
         // Success, or no retries left → this is the final outcome. Carry its
         // extracted fields, fold its captured output into the run aggregate,
@@ -723,6 +849,27 @@ fn traverse_path<'a, R: Runtime>(
                         state.prev.as_ref(),
                         run_ctx,
                         None,
+                        cancel,
+                        capture,
+                        state.loop_item.as_deref(),
+                    )
+                    .await?;
+                    state.prev = Some(PrevOutcome::from_outcome(&outcome));
+                    Branch::Out
+                }
+                NodeKind::Inline => {
+                    // An `inline` node runs the script carried IN the node —
+                    // no library command lookup — through the same executor
+                    // path as a command node, then continues on its single
+                    // `out` edge.
+                    let outcome = run_inline_node(
+                        &ctx.app,
+                        &ctx.executor_state,
+                        node,
+                        state.prev.as_ref(),
+                        &mut state.data_flow,
+                        &state.vars,
+                        run_ctx,
                         cancel,
                         capture,
                         state.loop_item.as_deref(),

@@ -100,6 +100,15 @@ pub fn preview_extraction(
     }
 }
 
+/// Infer manual fixed-width column ends from a stdout sample. The editor uses
+/// this when the user switches to manual layout, so the initial boundaries
+/// match what the automatic layout would have chosen.
+#[tauri::command]
+pub fn infer_fixed_width_layout(sample_stdout: String) -> Result<Vec<usize>, String> {
+    crate::core::extractor::infer_fixed_width_layout(&sample_stdout)
+        .map_err(|error| error.to_string())
+}
+
 #[tauri::command]
 pub fn get_platform() -> String {
     if cfg!(target_os = "linux") {

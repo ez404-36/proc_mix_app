@@ -39,7 +39,7 @@ pub async fn list_all(pool: &DbPool) -> Result<Vec<MiniAppRecord>, String> {
 /// row itself stays untouched in SQLite.
 pub async fn list_all_detailed(pool: &DbPool) -> Result<MiniAppListResult, String> {
     let rows = sqlx::query(
-        "SELECT id, name, name_key, description, description_key, icon, widgets_json, tags_json, \
+        "SELECT id, name, name_key, description, description_key, icon, widgets_json, tabs_json, tags_json, \
                 category_id, favorite, created_at, updated_at, last_run_at, run_count, os_json, \
                 panel_size_json \
          FROM miniapps \
@@ -78,7 +78,7 @@ pub async fn list_all_detailed(pool: &DbPool) -> Result<MiniAppListResult, Strin
 /// Return the mini-app with the given id, or `None` if it does not exist.
 pub async fn get(pool: &DbPool, id: &str) -> Result<Option<MiniAppRecord>, String> {
     let row = sqlx::query(
-        "SELECT id, name, name_key, description, description_key, icon, widgets_json, tags_json, \
+        "SELECT id, name, name_key, description, description_key, icon, widgets_json, tabs_json, tags_json, \
                 category_id, favorite, created_at, updated_at, last_run_at, run_count, os_json, \
                 panel_size_json \
          FROM miniapps \
@@ -100,6 +100,10 @@ pub async fn get(pool: &DbPool, id: &str) -> Result<Option<MiniAppRecord>, Strin
 pub async fn upsert(pool: &DbPool, rec: &MiniAppRecord) -> Result<(), String> {
     let widgets_json =
         serde_json::to_string(&rec.widgets).map_err(|e| format!("encode widgets: {e}"))?;
+    let tabs_json = match &rec.tabs {
+        Some(tabs) => Some(serde_json::to_string(tabs).map_err(|e| format!("encode tabs: {e}"))?),
+        None => None,
+    };
     let tags_json = serde_json::to_string(&rec.tags).map_err(|e| format!("encode tags: {e}"))?;
     let os_json = match &rec.os {
         Some(os) => Some(serde_json::to_string(os).map_err(|e| format!("encode os: {e}"))?),
@@ -110,10 +114,10 @@ pub async fn upsert(pool: &DbPool, rec: &MiniAppRecord) -> Result<(), String> {
 
     sqlx::query(
         "INSERT INTO miniapps ( \
-            id, name, name_key, description, description_key, icon, widgets_json, tags_json, \
+            id, name, name_key, description, description_key, icon, widgets_json, tabs_json, tags_json, \
             category_id, favorite, created_at, updated_at, last_run_at, run_count, os_json, \
             panel_size_json \
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
          ON CONFLICT(id) DO UPDATE SET \
             name = excluded.name, \
             name_key = excluded.name_key, \
@@ -121,6 +125,7 @@ pub async fn upsert(pool: &DbPool, rec: &MiniAppRecord) -> Result<(), String> {
             description_key = excluded.description_key, \
             icon = excluded.icon, \
             widgets_json = excluded.widgets_json, \
+            tabs_json = excluded.tabs_json, \
             tags_json = excluded.tags_json, \
             category_id = excluded.category_id, \
             favorite = excluded.favorite, \
@@ -137,6 +142,7 @@ pub async fn upsert(pool: &DbPool, rec: &MiniAppRecord) -> Result<(), String> {
     .bind(&rec.description_key)
     .bind(&rec.icon)
     .bind(&widgets_json)
+    .bind(&tabs_json)
     .bind(&tags_json)
     .bind(&rec.category_id)
     .bind(if rec.favorite { 1_i64 } else { 0_i64 })
@@ -176,6 +182,16 @@ fn row_to_record(row: sqlx::sqlite::SqliteRow) -> Result<MiniAppRecord, String> 
         .map_err(|e| format!("read favorite: {e}"))?;
 
     let widgets = decode_widgets_json(&widgets_json)?;
+    let tabs_json: Option<String> = row
+        .try_get("tabs_json")
+        .map_err(|e| format!("read tabs_json: {e}"))?;
+    let tabs = match tabs_json {
+        Some(s) if !s.trim().is_empty() => Some(
+            serde_json::from_str::<MiniAppTabsRecord>(&s)
+                .map_err(|e| format!("decode tabs_json: {e}"))?,
+        ),
+        _ => None,
+    };
     let tags = serde_json::from_str::<Vec<String>>(&tags_json)
         .map_err(|e| format!("decode tags_json: {e}"))?;
     let os_json: Option<String> = row
@@ -215,6 +231,7 @@ fn row_to_record(row: sqlx::sqlite::SqliteRow) -> Result<MiniAppRecord, String> 
             .map_err(|e| format!("read description_key: {e}"))?,
         icon: row.try_get("icon").map_err(|e| format!("read icon: {e}"))?,
         widgets,
+        tabs,
         tags,
         category_id: row
             .try_get("category_id")
@@ -261,7 +278,7 @@ const KNOWN_WIDGET_KINDS: [&str; 13] = [
 /// / `offAction` / `source` / `status.source`). Like [`KNOWN_WIDGET_KINDS`],
 /// anything else is FORWARD data from a newer build and must never poison the
 /// whole record — the widget carrying it is skipped with a warning instead.
-const KNOWN_ACTION_SOURCE_KINDS: [&str; 3] = ["commandRef", "inline", "http"];
+const KNOWN_ACTION_SOURCE_KINDS: [&str; 4] = ["commandRef", "inline", "http", "self"];
 
 /// Return the first unknown nested `kind` discriminator carried by a widget's
 /// wire object: any of `action` / `onAction` / `offAction` / `source` / (for a

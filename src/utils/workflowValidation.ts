@@ -136,6 +136,19 @@ export function validateWorkflow(
     }
   }
 
+  // An `inline` node IS its script: an empty one can never run (the engine
+  // rejects it with InvalidInlineNode), so it blocks Run like a missing
+  // commandId.
+  for (const node of graph.nodes) {
+    if (node.kind === "inline" && (node.inline?.script ?? "").trim() === "") {
+      problems.push({
+        key: "editor.validation.inlineEmptyScript",
+        params: { label: node.label ?? node.id },
+        severity: "error",
+      });
+    }
+  }
+
   // Dangling edges: a source or target id with no matching node. This is a
   // data-integrity error rather than something to silently drop on save.
   for (const edge of graph.edges) {

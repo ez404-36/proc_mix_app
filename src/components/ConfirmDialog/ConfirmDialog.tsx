@@ -17,6 +17,15 @@ interface ConfirmDialogProps {
   cancelLabel?: string;
   /** Render the confirm button as destructive (`btn--danger`). */
   danger?: boolean;
+  /**
+   * Optional safe action between Cancel and Confirm, such as "Save draft".
+   * The action closes the dialog itself by calling the appropriate cancel /
+   * navigation callback supplied by the host.
+   */
+  extraAction?: {
+    label: string;
+    onClick: () => void;
+  };
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -39,6 +48,7 @@ export function ConfirmDialog({
   confirmLabel,
   cancelLabel,
   danger = false,
+  extraAction,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps): ReactElement | null {
@@ -92,6 +102,15 @@ export function ConfirmDialog({
           >
             {cancelLabel ?? t("common.cancel")}
           </button>
+          {extraAction !== undefined ? (
+            <button
+              type="button"
+              className="btn btn--ghost"
+              onClick={extraAction.onClick}
+            >
+              {extraAction.label}
+            </button>
+          ) : null}
           <button type="button" className={confirmClass} onClick={onConfirm}>
             {confirmLabel ?? t("common.confirm")}
           </button>

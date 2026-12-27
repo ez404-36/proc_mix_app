@@ -69,6 +69,12 @@ interface UIState {
    */
   editorWorkflowId: string | null;
   /**
+   * Crash-safe creation draft id for a NEW workflow. Null for an existing
+   * workflow or normal editing; it lets the canvas hydrate the persisted
+   * snapshot selected in the resume modal.
+   */
+  editorWorkflowDraftId: string | null;
+  /**
    * Target for the full-screen command editor (`command-editor` view).
    * `null` means the view is not active. Set by the Library's New / Edit
    * command actions right before navigating to the editor; read by the
@@ -126,6 +132,10 @@ interface UIState {
    * Transient.
    */
   miniappEditorDirty: boolean;
+  /** Whether the schedule editor has unsaved changes or is a creation form. */
+  scheduleEditorDirty: boolean;
+  /** Whether the workflow editor has unsaved changes or is a creation form. */
+  workflowEditorDirty: boolean;
   /**
    * A navigation target deferred by `requestNavigation` because a guarded
    * editor was dirty. The owning editor view watches this, shows an
@@ -181,9 +191,16 @@ interface UIState {
    * the synthetic uncategorized group.
    */
   libraryCategoryFilter: string;
+  /**
+   * Short, app-level acknowledgement shown while a selected creation draft's
+   * target view is mounting/restoring. It prevents the create button and modal
+   * from appearing unresponsive on slower IPC-backed editors.
+   */
+  creationDraftTransitionId: string | null;
   setView: (v: View) => void;
   setLibraryTab: (tab: LibraryTab) => void;
   setEditorWorkflowId: (id: string | null) => void;
+  setEditorWorkflowDraftId: (id: string | null) => void;
   setCommandEditorTarget: (target: CommandEditorTarget | null) => void;
   /** Update (or clear, with `null`) the live editor Script body. */
   setCommandEditorLiveScript: (script: string | null) => void;
@@ -192,6 +209,8 @@ interface UIState {
   setMiniappRunnerId: (id: string | null) => void;
   setCommandEditorDirty: (dirty: boolean) => void;
   setMiniappEditorDirty: (dirty: boolean) => void;
+  setScheduleEditorDirty: (dirty: boolean) => void;
+  setWorkflowEditorDirty: (dirty: boolean) => void;
   /**
    * Navigate to `v`, but if a GUARDED editor view (see
    * {@link GUARDED_EDITOR_VIEWS}) is currently open AND dirty, defer the
@@ -226,6 +245,8 @@ interface UIState {
   setLibraryDisplayMode: (mode: "lists" | "categories") => void;
   /** Set the unified-view category filter (`""` = all categories). */
   setLibraryCategoryFilter: (category: string) => void;
+  beginCreationDraftTransition: (id: string) => void;
+  endCreationDraftTransition: () => void;
 }
 
 /**
@@ -250,6 +271,18 @@ const GUARDED_EDITOR_VIEWS = {
   "miniapp-editor": {
     dirtyKey: "miniappEditorDirty",
     reset: { miniappEditorDirty: false, miniappEditorTarget: null },
+  },
+  "scheduler-editor": {
+    dirtyKey: "scheduleEditorDirty",
+    reset: { scheduleEditorDirty: false, scheduleEditorTarget: null },
+  },
+  editor: {
+    dirtyKey: "workflowEditorDirty",
+    reset: {
+      workflowEditorDirty: false,
+      editorWorkflowId: null,
+      editorWorkflowDraftId: null,
+    },
   },
 } as const satisfies Record<
   string,
@@ -285,7 +318,9 @@ export const useUIStore = create<UIState>()(
       libraryTab: "commands",
       libraryDisplayMode: "lists",
       libraryCategoryFilter: "",
+      creationDraftTransitionId: null,
       editorWorkflowId: null,
+      editorWorkflowDraftId: null,
       commandEditorTarget: null,
       commandEditorLiveScript: null,
       scheduleEditorTarget: null,
@@ -293,6 +328,8 @@ export const useUIStore = create<UIState>()(
       miniappRunnerId: null,
       commandEditorDirty: false,
       miniappEditorDirty: false,
+      scheduleEditorDirty: false,
+      workflowEditorDirty: false,
       pendingNavigation: null,
       paletteOpen: false,
       sidebarCollapsed: false,
@@ -308,6 +345,7 @@ export const useUIStore = create<UIState>()(
       setView: (v) => set({ currentView: v }),
       setLibraryTab: (tab) => set({ libraryTab: tab }),
       setEditorWorkflowId: (id) => set({ editorWorkflowId: id }),
+      setEditorWorkflowDraftId: (id) => set({ editorWorkflowDraftId: id }),
       setCommandEditorTarget: (target) =>
         // Clear any stale live script whenever the edit target changes:
         // opening a different command (or the create path) must not let the
@@ -321,6 +359,8 @@ export const useUIStore = create<UIState>()(
       setMiniappRunnerId: (id) => set({ miniappRunnerId: id }),
       setCommandEditorDirty: (dirty) => set({ commandEditorDirty: dirty }),
       setMiniappEditorDirty: (dirty) => set({ miniappEditorDirty: dirty }),
+      setScheduleEditorDirty: (dirty) => set({ scheduleEditorDirty: dirty }),
+      setWorkflowEditorDirty: (dirty) => set({ workflowEditorDirty: dirty }),
       requestNavigation: (v) =>
         set((s) => {
           // Guard only applies while a GUARDED editor view is open AND
@@ -371,6 +411,10 @@ export const useUIStore = create<UIState>()(
       setLibraryDisplayMode: (mode) => set({ libraryDisplayMode: mode }),
       setLibraryCategoryFilter: (category) =>
         set({ libraryCategoryFilter: category }),
+      beginCreationDraftTransition: (id) =>
+        set({ creationDraftTransitionId: id }),
+      endCreationDraftTransition: () =>
+        set({ creationDraftTransitionId: null }),
     }),
     {
       name: "procmix-ui",

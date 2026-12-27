@@ -54,6 +54,7 @@ export type AssistantPatchApplyError =
 const WORKFLOW_NODE_KINDS: readonly WorkflowNodeKind[] = [
   "start",
   "command",
+  "inline",
   "condition",
   "switch",
   "loop",
@@ -65,6 +66,12 @@ const WORKFLOW_NODE_KINDS: readonly WorkflowNodeKind[] = [
   "text",
   "end",
 ];
+
+/** Hard cap on an assistant-proposed inline node's script, in characters. A
+ * cleanup script is a handful of lines; a bigger payload is almost certainly a
+ * runaway generation and is rejected by the workflow adapter instead of
+ * applied. */
+const MAX_INLINE_SCRIPT_LENGTH = 20_000;
 
 const OUTPUT_PARSER_KINDS: readonly OutputParserKind[] = [
   "raw",
@@ -255,16 +262,37 @@ function isWorkflowNodeKind(value: unknown): value is WorkflowNodeKind {
   return typeof value === "string" && WORKFLOW_NODE_KINDS.includes(value as WorkflowNodeKind);
 }
 
+/** Validate an inline node's payload shape: required non-empty `script`,
+ * optional string `name` / `shell` / `workingDir`. Shell values are NOT
+ * allow-listed here (the runner validates against the executor's known set),
+ * but non-string shells are rejected outright. */
+function isWorkflowInlineScript(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  const { script, name, shell, workingDir } = value;
+  if (typeof script !== "string" || script.trim() === "") return false;
+  if (script.length > MAX_INLINE_SCRIPT_LENGTH) return false;
+  for (const optional of [name, shell, workingDir]) {
+    if (optional !== undefined && typeof optional !== "string") return false;
+  }
+  return true;
+}
+
 function isFlowNode(value: unknown): boolean {
   if (!isRecord(value) || typeof value.id !== "string" || !isRecord(value.position)) {
     return false;
   }
-  const kind = value.type ?? (isRecord(value.data) ? value.data.kind : undefined);
+  const data = isRecord(value.data) ? value.data : undefined;
+  const kind = value.type ?? data?.kind;
+  // An inline node IS its script: reject payloads without a valid one, the
+  // same rule the runner enforces at run time.
+  if (kind === "inline" && !(data !== undefined && isWorkflowInlineScript(data.inline))) {
+    return false;
+  }
   return (
     isWorkflowNodeKind(kind) &&
     typeof value.position.x === "number" &&
     typeof value.position.y === "number" &&
-    isRecord(value.data)
+    data !== undefined
   );
 }
 

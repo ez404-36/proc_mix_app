@@ -1,6 +1,7 @@
 import type { NodeTypes } from "@xyflow/react";
 import { StartNode } from "./StartNode";
 import { CommandNode } from "./CommandNode";
+import { InlineNode } from "./InlineNode";
 import { ConditionNode } from "./ConditionNode";
 import { SwitchNode } from "./SwitchNode";
 import { LoopNode } from "./LoopNode";
@@ -22,6 +23,7 @@ import { EndNode } from "./EndNode";
 export const workflowNodeTypes: NodeTypes = {
   start: StartNode,
   command: CommandNode,
+  inline: InlineNode,
   condition: ConditionNode,
   switch: SwitchNode,
   loop: LoopNode,
@@ -37,6 +39,7 @@ export const workflowNodeTypes: NodeTypes = {
 export {
   StartNode,
   CommandNode,
+  InlineNode,
   ConditionNode,
   SwitchNode,
   LoopNode,

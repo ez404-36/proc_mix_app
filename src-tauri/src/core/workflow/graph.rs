@@ -66,6 +66,7 @@ impl Branch {
 pub(super) enum NodeKind {
     Start,
     Command,
+    Inline,
     Condition,
     Switch,
     Loop,
@@ -83,6 +84,7 @@ impl NodeKind {
         match s {
             "start" => Some(NodeKind::Start),
             "command" => Some(NodeKind::Command),
+            "inline" => Some(NodeKind::Inline),
             "condition" => Some(NodeKind::Condition),
             "switch" => Some(NodeKind::Switch),
             "loop" => Some(NodeKind::Loop),
@@ -220,6 +222,7 @@ mod tests {
             parser: None,
             text: None,
             join_node_id: None,
+            inline: None,
             position: NodePosition { x: 0.0, y: 0.0 },
         }
     }
@@ -462,5 +465,11 @@ mod tests {
     #[test]
     fn text_node_kind_parses() {
         assert_eq!(NodeKind::parse("text"), Some(NodeKind::Text));
+    }
+
+    #[test]
+    fn inline_node_kind_parses() {
+        assert_eq!(NodeKind::parse("inline"), Some(NodeKind::Inline));
+        assert_ne!(NodeKind::parse("inline"), Some(NodeKind::Command));
     }
 }

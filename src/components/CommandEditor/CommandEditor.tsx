@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo } from "react";
 import type { ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { useUIStore } from "../../stores/uiStore";
+import { useCreationDraftStore } from "../../stores/creationDraftStore";
 import { useCommandStore } from "../../stores/commandStore";
 import { useWorkflowStore } from "../../stores/workflowStore";
 import {
@@ -37,6 +38,9 @@ export function CommandEditor(): ReactElement | null {
     (s) => s.confirmPendingNavigation,
   );
   const cancelPendingNavigation = useUIStore((s) => s.cancelPendingNavigation);
+  const removeCreationDraft = useCreationDraftStore(
+    (s) => s.removeDraft,
+  );
 
   const allCategories = useMemo(
     () => collectCategories(commands),
@@ -66,6 +70,8 @@ export function CommandEditor(): ReactElement | null {
     target === null ||
     (target.mode === "edit" &&
       (target.commandId === null || command === null));
+  const isCreationDraft =
+    target !== null && target.mode === "create" && target.draftId !== undefined;
   useEffect(() => {
     if (targetInvalid) {
       setCommandEditorDirty(false);
@@ -136,6 +142,7 @@ export function CommandEditor(): ReactElement | null {
         initialWorkflowId={
           target.mode === "create" ? target.initialWorkflowId : undefined
         }
+        draftId={target.mode === "create" ? target.draftId : undefined}
       />
 
       <ConfirmDialog
@@ -147,11 +154,24 @@ export function CommandEditor(): ReactElement | null {
           defaultValue:
             "You have unsaved changes. Leaving this form will discard them.",
         })}
-        confirmLabel={t("commandEditor.unsavedConfirm", {
-          defaultValue: "Discard",
-        })}
+        confirmLabel={
+          isCreationDraft
+            ? t("creationDrafts.discard")
+            : t("commandEditor.unsavedConfirm", {
+                defaultValue: "Discard",
+              })
+        }
         danger
-        onConfirm={confirmPendingNavigation}
+        onConfirm={() => {
+          if (target?.mode === "create" && target.draftId !== undefined) {
+            removeCreationDraft(target.draftId);
+          }
+          confirmPendingNavigation();
+        }}
+        extraAction={{
+          label: t("creationDrafts.saveAndLeave"),
+          onClick: confirmPendingNavigation,
+        }}
         onCancel={cancelPendingNavigation}
       />
     </div>

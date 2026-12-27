@@ -15,13 +15,12 @@ import type {
   Command,
   CommandScope,
   OutputSchema,
-  Shell,
   VariableSpec,
 } from "../../types";
-import { getCachedPlatform } from "../../utils/platform";
-import { getCachedAvailableShells } from "../../utils/shells";
 import { parseUtilityNamesWithRanges } from "../../utils/utilityName";
 import type { UtilityNameRange } from "../../utils/utilityName";
+import { useRuntimeShellDefaults } from "../../hooks/useRuntimeShellDefaults";
+import type { RuntimeShellDefaults } from "../../hooks/useRuntimeShellDefaults";
 import { useUtilitiesHelp } from "../../hooks/useUtilityHelp";
 import { useAdminEscalation } from "../../hooks/useAdminEscalation";
 import { useCommandLiveRun } from "../../hooks/useCommandLiveRun";
@@ -36,10 +35,13 @@ import { EnvTab } from "./EnvTab";
 import { ExplorerTab } from "./ExplorerTab";
 import { SoundTab } from "./SoundTab";
 import { useUIStore } from "../../stores/uiStore";
+import { useCreationDraftStore } from "../../stores/creationDraftStore";
+import { useCreationDraftAutosave } from "../../hooks/useCreationDraftAutosave";
+import { useFinishCreationDraftTransition } from "../../hooks/useCreationDraftTransition";
 import { useWorkflowStore } from "../../stores/workflowStore";
 import { useCommandStore } from "../../stores/commandStore";
 import { isValidApiSlug } from "../../utils/apiSlug";
-import { CancelIcon, RunIcon, SaveIcon } from "../icons";
+import { CancelIcon, RunIcon, SaveIcon, SpinnerIcon } from "../icons";
 import { IdBadge } from "../IdBadge";
 import type { DropdownOption } from "../Dropdown";
 import { LiveRunOutput } from "./LiveRunOutput";
@@ -55,6 +57,7 @@ import {
   fingerprintForm,
   isShell,
   rowsToVariableSpecs,
+  restoreCommandForm,
 } from "./formState";
 import {
   CATEGORY_NEW_SENTINEL,
@@ -72,7 +75,10 @@ import {
 
 import { useEnvManagerStore } from "../../stores/envManagerStore";
 import { AssistantPanel } from "../Assistant";
-import type { AssistantPatch } from "../../types/assistant";
+import type {
+  AssistantChatMessage,
+  AssistantPatch,
+} from "../../types/assistant";
 import type { AssistantRunSnapshot } from "../../types/assistant";
 import {
   buildCommandFormAssistantContext,
@@ -87,6 +93,11 @@ import {
   applyAssistantPatchToCommandForm,
   type AssistantPatchApplyError,
 } from "../../utils/assistantPatches";
+import {
+  isAssistantChatMessage,
+  isRecord,
+  toCreationPayload,
+} from "../../utils/creationDraftPayload";
 
 export interface CommandFormProps {
   /**
@@ -161,6 +172,11 @@ export interface CommandFormProps {
    * {@link initialScope} is `"local"`. Ignored otherwise.
    */
   initialWorkflowId?: string;
+  /**
+   * Crash-safe creation draft selected by the Library's create flow. Present
+   * only in create mode; absent for existing-command editing.
+   */
+  draftId?: string;
 }
 
 /**
@@ -181,7 +197,33 @@ export interface CommandFormProps {
  * element opened the modal once it closes.
  */
 export function CommandForm(props: CommandFormProps): ReactElement | null {
+  const runtimeDefaults = useRuntimeShellDefaults();
+  const { t } = useTranslation();
+  // A one-frame gate is preferable to initializing with `platform=null`,
+  // which would make Windows forms default to `bash` before IPC resolves.
+  if (runtimeDefaults === null) {
+    // Shell detection crosses IPC. A blank editor after choosing a draft reads
+    // as a dead click, so keep the destination visibly loading until defaults
+    // resolve and the resolved form can commit.
+    return (
+      <div className="command-editor-view">
+        <div className="empty-state" role="status" aria-live="polite">
+          <span className="command-editor-view__loading-spinner">
+            <SpinnerIcon />
+          </span>
+          {t("common.loading")}
+        </div>
+      </div>
+    );
+  }
+  return <CommandFormResolved {...props} runtimeDefaults={runtimeDefaults} />;
+}
+
+function CommandFormResolved(
+  props: CommandFormProps & { runtimeDefaults: RuntimeShellDefaults },
+): ReactElement | null {
   const {
+    runtimeDefaults,
     command,
     mode,
     onClose,
@@ -193,6 +235,7 @@ export function CommandForm(props: CommandFormProps): ReactElement | null {
     initialCategory,
     initialScope,
     initialWorkflowId,
+    draftId,
   } = props;
   const { t } = useTranslation();
   // Resolve the owning workflow's name for a local create so the form
@@ -204,27 +247,30 @@ export function CommandForm(props: CommandFormProps): ReactElement | null {
   // (the backend's partial unique index is the ultimate guard). Referentially
   // stable selector; the lookup itself is a cheap render-time step.
   const allCommands = useCommandStore((s) => s.commands);
+  const draftPayload = useCreationDraftStore((state) =>
+    mode === "create" && draftId !== undefined
+      ? state.drafts[draftId]?.payload
+      : undefined,
+  );
+  // Freeze the snapshot used to build the form. The draft store changes on
+  // every autosave; deriving `initial` from that live value would reset the
+  // editor after each keystroke.
+  const restoredDraftPayloadRef = useRef<unknown>(undefined);
+  if (restoredDraftPayloadRef.current === undefined) {
+    restoredDraftPayloadRef.current = draftPayload;
+  }
 
   const nameInputRef = useRef<HTMLInputElement | null>(null);
 
-  const platform = getCachedPlatform();
-  // Snapshot the available-shells cache once per mount. The shell list
-  // cannot change for the lifetime of the process — `loadAvailableShells`
-  // fetches it once at startup and never invalidates — so we don't need
-  // to subscribe to changes. `null` (still loading) is treated as an
-  // empty list; `pickCreateModeShell` falls back to the platform default
-  // in that case.
-  const availableShells: ReadonlyArray<Shell> = useMemo(
-    () => getCachedAvailableShells() ?? [],
-    [],
-  );
+  const platform = runtimeDefaults.platform;
+  const availableShells = runtimeDefaults.shells;
 
   // Re-initialize whenever a new open is requested. We key off the command's
   // id (or "create" for the create path) so re-opening the same edit target
   // resets the form rather than retaining stale typing from a previous open.
   const initial = useMemo(
-    () =>
-      buildInitialState(
+    () => {
+      const defaults = buildInitialState(
         command,
         mode,
         t,
@@ -232,7 +278,9 @@ export function CommandForm(props: CommandFormProps): ReactElement | null {
         availableShells,
         initialScript,
         initialCategory,
-      ),
+      );
+      return restoreCommandForm(defaults, restoredDraftPayloadRef.current);
+    },
     // `t` deliberately not in deps: changing language while the form is open
     // should not overwrite what the user has typed.
     // `initialScript` is intentionally omitted: it's the one-shot seed value
@@ -243,6 +291,30 @@ export function CommandForm(props: CommandFormProps): ReactElement | null {
   );
 
   const [form, setForm] = useState<FormState>(initial);
+  const [assistantMessages, setAssistantMessages] = useState<
+    AssistantChatMessage[]
+  >(() => {
+    const messages = isRecord(restoredDraftPayloadRef.current)
+      ? restoredDraftPayloadRef.current.assistantMessages
+      : undefined;
+    return Array.isArray(messages)
+      ? messages.filter(isAssistantChatMessage)
+      : [];
+  });
+  const creationPayload = useMemo(
+    () =>
+      mode === "create" && draftId !== undefined
+        ? toCreationPayload({ ...form, assistantMessages })
+        : null,
+    [assistantMessages, draftId, form, mode],
+  );
+  useCreationDraftAutosave({
+    kind: "command",
+    draftId,
+    payload: creationPayload ?? {},
+    enabled: creationPayload !== null,
+  });
+  useFinishCreationDraftTransition(draftId);
   const [showErrors, setShowErrors] = useState<boolean>(false);
 
   // Dirty tracking for the host's unsaved-changes guard. We compare a
@@ -256,8 +328,8 @@ export function CommandForm(props: CommandFormProps): ReactElement | null {
     [form, initial],
   );
   useEffect(() => {
-    onDirtyChange?.(isDirty);
-  }, [isDirty, onDirtyChange]);
+    onDirtyChange?.(isDirty || (mode === "create" && draftId !== undefined));
+  }, [draftId, isDirty, mode, onDirtyChange]);
 
   // Publish the live (possibly unsaved) Script body to the UI store while the
   // full-screen editor has an existing command open, so a re-run from the
@@ -355,6 +427,14 @@ export function CommandForm(props: CommandFormProps): ReactElement | null {
   // re-opening edit on a different command starts with a fresh panel.
   useEffect(() => {
     setForm(initial);
+    setAssistantMessages(() => {
+      const messages = isRecord(restoredDraftPayloadRef.current)
+        ? restoredDraftPayloadRef.current.assistantMessages
+        : undefined;
+      return Array.isArray(messages)
+        ? messages.filter(isAssistantChatMessage)
+        : [];
+    });
     setShowErrors(false);
     setTagDraft("");
     resetRun();
@@ -435,6 +515,7 @@ export function CommandForm(props: CommandFormProps): ReactElement | null {
     setActiveTab,
     initialScope,
     initialWorkflowId,
+    draftId,
     onClose,
     onDirtyChange,
     cancelActiveRunForSave,
@@ -636,6 +717,15 @@ export function CommandForm(props: CommandFormProps): ReactElement | null {
   const scriptVariableSpecs = useMemo<VariableSpec[]>(
     () => rowsToVariableSpecs(form.variables),
     [form.variables],
+  );
+
+  const handleAssistantMessagesChange = useCallback(
+    (messages: AssistantChatMessage[]) => {
+      setAssistantMessages((current) =>
+        JSON.stringify(current) === JSON.stringify(messages) ? current : messages,
+      );
+    },
+    [],
   );
   // Leading utility of the script (first command of the first executable
   // line) WITH its position, or null when there's no recognisable bare
@@ -856,8 +946,7 @@ export function CommandForm(props: CommandFormProps): ReactElement | null {
   // resolved (cache !== null) and returned an empty list. While the
   // cache is still loading we keep the advisory hidden to avoid a
   // misleading flash; the platform-default fallback covers that case.
-  const detectionResolved = getCachedAvailableShells() !== null;
-  const showNoShellsWarning = detectionResolved && availableShells.length === 0;
+  const showNoShellsWarning = availableShells.length === 0;
 
   // Remote runs can't be elevated in this version (local sudo/UAC doesn't map
   // onto a remote host). When the target is remote, the admin checkbox is
@@ -1164,7 +1253,8 @@ export function CommandForm(props: CommandFormProps): ReactElement | null {
           </div>
         ) : null}
       </div>
-      <AssistantPanel
+      <div className="command-editor-view__assistant">
+        <AssistantPanel
           target="command"
           objectId={command?.id ?? null}
           draftVersion={assistantContext.draftVersion}
@@ -1176,12 +1266,25 @@ export function CommandForm(props: CommandFormProps): ReactElement | null {
             if (runTarget === "global") void handleRunGlobal();
             else void handleRun();
           }}
-      />
-      {assistantApplyError !== null ? (
-        <p className="assistant-panel__error" role="alert">
-          {t("assistant.applyFailed")}
-        </p>
-      ) : null}
+          variant="embedded"
+          sessionKey={
+            mode === "create" && draftId !== undefined
+              ? `command:creation-draft:${draftId}`
+              : undefined
+          }
+          initialMessages={assistantMessages}
+          onMessagesChange={
+            mode === "create" && draftId !== undefined
+              ? handleAssistantMessagesChange
+              : undefined
+          }
+        />
+        {assistantApplyError !== null ? (
+          <p className="assistant-panel__error" role="alert">
+            {t("assistant.applyFailed")}
+          </p>
+        ) : null}
+      </div>
       </>
   );
 }

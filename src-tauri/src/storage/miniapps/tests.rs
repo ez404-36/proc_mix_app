@@ -65,6 +65,7 @@ mod wire_format_tests {
                     style: None,
                 },
             ],
+            tabs: None,
             tags: vec!["net".into()],
             category_id: Some("c1".into()),
             favorite: true,
@@ -701,6 +702,7 @@ mod sqlite_integration_tests {
                 confirm: None,
                 style: None,
             }],
+            tabs: None,
             tags: vec!["x".into()],
             category_id: None,
             favorite,
@@ -1418,6 +1420,19 @@ mod sqlite_integration_tests {
         assert!(serde_json::from_value::<StatusSourceRecord>(json).is_err());
     }
 
+    /// The built-in self-metrics source is a configuration-free status
+    /// variant: only the `kind` tag is stored, and it round-trips without
+    /// gaining any backend-specific fields on the wire.
+    #[test]
+    fn self_metrics_status_source_round_trips() {
+        let source = StatusSourceRecord::SelfMetrics;
+        let json = serde_json::to_value(&source).unwrap();
+        assert_eq!(json["kind"], "self");
+        assert!(json.as_object().unwrap().len() == 1);
+        let back: StatusSourceRecord = serde_json::from_value(json).unwrap();
+        assert_eq!(back, source);
+    }
+
     /// A KNOWN widget kind carrying an UNKNOWN nested source kind is forward
     /// data from a newer build: the widget is skipped with a warning while
     /// the rest of the panel stays alive — an unknown `source.kind` must not
@@ -1467,5 +1482,26 @@ mod sqlite_integration_tests {
             matches!(&widgets[0], MiniAppWidgetRecord::Status { source: StatusSourceRecord::Http(spec), .. }
                 if spec.method == HttpProbeMethod::Get)
         );
+    }
+
+    /// Same storage guarantee for the built-in `self` source: a saved panel
+    /// carrying a self-metrics status widget must decode instead of being
+    /// treated as forward data.
+    #[test]
+    fn decode_accepts_nested_self_metrics_kind() {
+        let json = r#"[
+            { "kind": "status", "id": "s1", "layout": { "x": 0, "y": 0, "w": 100, "h": 40 },
+              "label": "ProcMix", "source": { "kind": "self" }, "intervalMs": 5000,
+              "mapping": { "mode": "numeric", "field": "totalCpuPercent" } }
+        ]"#;
+        let widgets = decode_widgets_json(json).unwrap();
+        assert_eq!(widgets.len(), 1);
+        assert!(matches!(
+            &widgets[0],
+            MiniAppWidgetRecord::Status {
+                source: StatusSourceRecord::SelfMetrics,
+                ..
+            }
+        ));
     }
 }

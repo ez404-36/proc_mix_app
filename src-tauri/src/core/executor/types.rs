@@ -448,6 +448,48 @@ impl ExecuteRequest {
             ssh_password: None,
         }
     }
+
+    /// Build an `ExecuteRequest` for a workflow `inline` node: the script
+    /// lives inside the node (no library `Command`), so `command_id` is
+    /// `None` and there are no declared variables, env pairs, args, output
+    /// schema, or remote target — only what `opts` carries plus the node's
+    /// optional shell / working dir. Everything else mirrors
+    /// [`ExecuteRequest::for_command`]'s backend defaults so an inline node
+    /// behaves like a direct library run apart from that: elevated follows
+    /// the same inline-escalation detection (`sudo`/`doas`/`pkexec` leading
+    /// the script), and a missing keychain password surfaces the same
+    /// `ADMIN_PASSWORD_REQUIRED` sentinel.
+    pub fn for_inline(
+        script: &str,
+        shell: Option<&str>,
+        working_dir: Option<&str>,
+        opts: RunOptions,
+    ) -> Self {
+        ExecuteRequest {
+            script: script.to_string(),
+            shell: shell.map(str::to_string),
+            args: None,
+            working_dir: opts
+                .working_dir_override
+                .map(Into::into)
+                .or_else(|| working_dir.map(Into::into)),
+            env: None,
+            command_id: None,
+            execution_id: Some(opts.execution_id),
+            elevated: crate::core::utility_help::detect_admin_escalation(script),
+            admin_password: None,
+            variables: Vec::new(),
+            variable_values: opts.variable_values,
+            workflow_run_id: opts.workflow_run_id,
+            timeout_seconds: opts.timeout_override,
+            output_schema: None,
+            capture_output: opts.capture_output,
+            silent: opts.silent,
+            target: ExecutionTarget::default(),
+            stdin: false,
+            ssh_password: None,
+        }
+    }
 }
 
 /// Typed error returned across the IPC boundary when the executor's

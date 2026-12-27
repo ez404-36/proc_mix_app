@@ -2112,7 +2112,9 @@ describe("MiniAppWidget — link (W5)", () => {
   it("resolves ${artifact} references at display time and opens through openUrl", async () => {
     renderWidget(linkWidget(), { artifactValues: { host: "example.com" } });
 
-    const button = screen.getByRole("button");
+    const button = screen.getByRole("button", {
+      name: "https://example.com/docs",
+    });
     expect(button.textContent).toContain("https://example.com/docs");
     fireEvent.click(button);
     await vi.waitFor(() => {
@@ -2123,7 +2125,9 @@ describe("MiniAppWidget — link (W5)", () => {
   it("opens a plain url verbatim", async () => {
     renderWidget(linkWidget({ url: "https://example.com/plain" }));
 
-    fireEvent.click(screen.getByRole("button"));
+    fireEvent.click(
+      screen.getByRole("button", { name: "https://example.com/plain" }),
+    );
     await vi.waitFor(() => {
       expect(openUrl).toHaveBeenCalledWith("https://example.com/plain");
     });
@@ -2133,11 +2137,14 @@ describe("MiniAppWidget — link (W5)", () => {
     vi.mocked(openUrl).mockRejectedValueOnce(new Error("no handler"));
     renderWidget(linkWidget({ url: "https://example.com/plain" }));
 
-    fireEvent.click(screen.getByRole("button"));
+    fireEvent.click(
+      screen.getByRole("button", { name: "https://example.com/plain" }),
+    );
     await vi.waitFor(() => {
       expect(Message.error).toHaveBeenCalledWith(
         expect.stringContaining("no handler"),
       );
     });
   });
+
 });

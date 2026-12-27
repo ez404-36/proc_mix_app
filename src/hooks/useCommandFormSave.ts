@@ -18,6 +18,7 @@ import type {
   VariableSpec,
 } from "../types";
 import type { FormErrors, FormState, FormTab } from "../types/commandForm";
+import { useCreationDraftStore } from "../stores/creationDraftStore";
 
 export interface UseCommandFormSaveParams {
   form: FormState;
@@ -30,6 +31,8 @@ export interface UseCommandFormSaveParams {
   setActiveTab: Dispatch<SetStateAction<FormTab>>;
   initialScope?: CommandScope;
   initialWorkflowId?: string;
+  /** Creation draft removed after the command's first successful save. */
+  draftId?: string;
   onClose: () => void;
   onDirtyChange?: (dirty: boolean) => void;
   /** Cancel any in-flight live-run before the save closes the form. */
@@ -72,6 +75,7 @@ export function useCommandFormSave(
     setActiveTab,
     initialScope,
     initialWorkflowId,
+    draftId,
     onClose,
     onDirtyChange,
     cancelActiveRunForSave,
@@ -84,6 +88,7 @@ export function useCommandFormSave(
   // working as long as the spy returns a `Command`-shaped value.
   const addCommand = createCommandWithHistory;
   const updateCommand = updateCommandWithHistory;
+  const removeDraft = useCreationDraftStore((state) => state.removeDraft);
 
   const handleSave = useCallback((): void => {
     if (hasErrors) {
@@ -269,6 +274,7 @@ export function useCommandFormSave(
     // If a live-run is still active when the user saves, cancel it so
     // we don't leak a background process after the modal closes.
     cancelActiveRunForSave();
+    if (mode === "create" && draftId !== undefined) removeDraft(draftId);
     // Clear the dirty flag before navigating, or `onClose` sees a stale
     // dirty signal and parks navigation behind the unsaved-changes dialog.
     onDirtyChange?.(false);
@@ -308,6 +314,7 @@ export function useCommandFormSave(
     updateCommand,
     initialScope,
     initialWorkflowId,
+    draftId,
     setShowErrors,
     setActiveTab,
   ]);

@@ -14,7 +14,10 @@ import { getMiniAppName } from "../../utils/miniappLabels";
 import { BlockedDeleteDialog } from "../BlockedDeleteDialog/BlockedDeleteDialog";
 import { CommandView } from "../CommandView";
 import { ConfirmDialog } from "../ConfirmDialog";
-import { ScheduleView } from "../Scheduler";
+// Direct file import (not the Scheduler barrel): SchedulerTab renders these
+// entity dialogs, so going through the barrel would create a circular
+// dependency LibraryEntityDialogs -> Scheduler/index -> SchedulerTab -> here.
+import { ScheduleView } from "../Scheduler/ScheduleView";
 import { WorkflowView } from "../WorkflowView";
 import type { LibraryEntityActions } from "../../hooks/useLibraryEntityActions";
 

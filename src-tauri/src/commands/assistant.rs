@@ -9,7 +9,8 @@ use tauri::State;
 use crate::core::assistant::contract;
 use crate::core::assistant::prompt::system_prompt;
 use crate::core::assistant::provider::{
-    self, ProviderCompletion, ProviderConfig, ProviderError, ASSISTANT_PATCH_TOOL_NAME,
+    self, bounded_excerpt, ProviderCompletion, ProviderConfig, ProviderError,
+    ASSISTANT_PATCH_TOOL_NAME,
 };
 use crate::core::assistant::providers::{
     default_provider_name, ensure_remote_allowed, provider_presets, requires_api_key,
@@ -27,6 +28,9 @@ use crate::storage::assistant_run_access as storage_run_access;
 use crate::storage::DbPool;
 
 const MAX_USER_MESSAGE_CHARS: usize = 8_000;
+const MAX_HISTORY_MESSAGES: usize = 40;
+const MAX_HISTORY_MESSAGE_CHARS: usize = 8_000;
+const MAX_HISTORY_CHARS: usize = 64 * 1024;
 /// Large enough for a complete 64-KiB persisted run capture after JSON
 /// escaping, plus an allow-listed command/workflow draft and user request.
 const MAX_PROMPT_CHARS: usize = 192_000;
@@ -78,48 +82,43 @@ struct ProviderAssistantOutput {
     warnings: Vec<String>,
 }
 
-/// Parse the legacy JSON fallback, or treat other output as ordinary prose.
-/// Only a direct JSON object (optionally inside a Markdown fence) is treated as
-/// legacy JSON, so explanations that merely contain braces remain prose.
-fn parse_provider_output(model_output: &str) -> Result<ProviderAssistantOutput, String> {
-    let invalid = || backend_error(AssistantBackendError::InvalidAssistantResponse);
-    let trimmed = model_output.trim();
-    let candidate = if trimmed.starts_with('{') {
-        trimmed
-    } else if trimmed.starts_with("```") {
-        let without_start = trimmed.split_once('\n').map_or("", |(_, rest)| rest);
-        without_start.strip_suffix("```").unwrap_or("").trim_end()
-    } else {
-        ""
-    };
-
-    if candidate.starts_with('{') {
-        if let Ok(parsed) = serde_json::from_str::<ProviderAssistantOutput>(candidate) {
-            return Ok(parsed);
-        }
-        let end = candidate.rfind('}').ok_or_else(invalid)?;
-        return serde_json::from_str::<ProviderAssistantOutput>(&candidate[..=end])
-            .map_err(|_| invalid());
-    }
-
-    Ok(ProviderAssistantOutput {
-        text: trimmed.to_string(),
-        action: None,
-        warnings: Vec::new(),
-    })
-}
-
 /// Convert one provider-native patch tool call to the existing action contract.
 /// Text without a call is either ordinary prose or the legacy JSON fallback.
+/// Parse failures carry the stage, the serde error, and a bounded raw excerpt
+/// (see [`invalid_response`]).
 fn parse_provider_completion(
     completion: ProviderCompletion,
 ) -> Result<ProviderAssistantOutput, String> {
-    let invalid = || backend_error(AssistantBackendError::InvalidAssistantResponse);
+    let invalid = |stage: String, raw: &str| invalid_response(stage, raw);
     match completion.tool_name.as_deref() {
         None => parse_provider_output(&completion.text),
         Some(ASSISTANT_PATCH_TOOL_NAME) => {
-            let arguments = completion.tool_arguments.as_deref().ok_or_else(invalid)?;
-            let patch: AssistantPatch = serde_json::from_str(arguments).map_err(|_| invalid())?;
+            let arguments = completion.tool_arguments.as_deref().ok_or_else(|| {
+                invalid(
+                    "patch tool call without arguments".to_string(),
+                    &completion.text,
+                )
+            })?;
+            let candidate = json_candidate(arguments);
+            let patch: AssistantPatch = if candidate.starts_with('{') {
+                if let Ok(parsed) = serde_json::from_str::<AssistantPatch>(candidate) {
+                    parsed
+                } else if let Some(end) = candidate.rfind('}') {
+                    serde_json::from_str::<AssistantPatch>(&candidate[..=end]).map_err(|e| {
+                        invalid(format!("patch arguments parse failed: {e}"), arguments)
+                    })?
+                } else {
+                    return Err(invalid(
+                        "patch arguments parse failed: no JSON object".to_string(),
+                        arguments,
+                    ));
+                }
+            } else {
+                return Err(invalid(
+                    "patch arguments are not a JSON object".to_string(),
+                    arguments,
+                ));
+            };
             Ok(ProviderAssistantOutput {
                 text: if completion.text.trim().is_empty() {
                     patch.summary.clone()
@@ -130,8 +129,65 @@ fn parse_provider_completion(
                 warnings: Vec::new(),
             })
         }
-        Some(_) => Err(invalid()),
+        Some(other) => Err(invalid(
+            format!("unknown tool call {other:?}"),
+            &completion.text,
+        )),
     }
+}
+
+/// Extract the JSON candidate from raw model output: either the trimmed text
+/// itself (when it opens with `{`) or the body of a ```-fenced block. Empty
+/// when the output is plain prose. Shared by the legacy JSON-in-prose path and
+/// the patch tool-call arguments (some providers wrap the arguments in a
+/// markdown fence even though the wire format is a JSON string).
+fn json_candidate(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('{') {
+        return trimmed;
+    }
+    if trimmed.starts_with("```") {
+        let without_start = trimmed.split_once('\n').map_or("", |(_, rest)| rest);
+        return without_start.strip_suffix("```").unwrap_or("").trim_end();
+    }
+    ""
+}
+
+/// The backend wire error for a response the panel cannot use: the stable
+/// `ASSISTANT_INVALID_RESPONSE` prefix, a free-form reason (parse failure or
+/// the contract-issue DEBUG name — the frontend maps `Path`/`Summary`/… to
+/// its detailed issue keys), and a bounded raw excerpt after ` | raw: `.
+fn invalid_response(stage: String, raw: &str) -> String {
+    format!(
+        "ASSISTANT_INVALID_RESPONSE: {stage} | raw: {}",
+        bounded_excerpt(raw)
+    )
+}
+
+/// Parse the legacy JSON fallback, or treat other output as ordinary prose.
+/// Only a direct JSON object (optionally inside a Markdown fence) is treated as
+/// legacy JSON, so explanations that merely contain braces remain prose.
+/// Parse failures carry the stage, the serde error, and a bounded raw excerpt.
+fn parse_provider_output(model_output: &str) -> Result<ProviderAssistantOutput, String> {
+    let invalid = |stage: String| invalid_response(stage, model_output);
+    let candidate = json_candidate(model_output);
+
+    if candidate.starts_with('{') {
+        if let Ok(parsed) = serde_json::from_str::<ProviderAssistantOutput>(candidate) {
+            return Ok(parsed);
+        }
+        let Some(end) = candidate.rfind('}') else {
+            return Err(invalid("json object not found".to_string()));
+        };
+        return serde_json::from_str::<ProviderAssistantOutput>(&candidate[..=end])
+            .map_err(|e| invalid(format!("json parse failed: {e}")));
+    }
+
+    Ok(ProviderAssistantOutput {
+        text: model_output.trim().to_string(),
+        action: None,
+        warnings: Vec::new(),
+    })
 }
 
 fn backend_error(error: AssistantBackendError) -> String {
@@ -160,6 +216,14 @@ fn provider_error(error: ProviderError) -> String {
     }
     if let ProviderError::HttpStatus(status) = error {
         return format!("ASSISTANT_PROVIDER_HTTP_{status}");
+    }
+    if let ProviderError::InvalidResponse(reason) = &error {
+        // A reason (stage + bounded raw excerpt) travels to the panel so the
+        // user can see WHAT came back; an empty reason falls back to the
+        // legacy bare code (generic message).
+        if !reason.is_empty() {
+            return format!("ASSISTANT_INVALID_RESPONSE: {reason}");
+        }
     }
     backend_error(error.backend_error())
 }
@@ -463,6 +527,33 @@ pub async fn assistant_generate(
     if user_message.chars().count() > MAX_USER_MESSAGE_CHARS {
         return Err(ERR_INPUT_TOO_LARGE.to_string());
     }
+    // Keep `request` intact for `prepare_context`; transcript is small and
+    // cloning it is cheaper than restructuring the command's request flow.
+    let mut history = request.history.clone();
+    if history.len() > MAX_HISTORY_MESSAGES {
+        let excess = history.len() - MAX_HISTORY_MESSAGES;
+        history.drain(0..excess);
+    }
+    let mut history_chars = 0usize;
+    for message in &history {
+        let text = message.text.trim();
+        if text.is_empty() {
+            return Err("ASSISTANT_INVALID_HISTORY".to_string());
+        }
+        let chars = text.chars().count();
+        if chars > MAX_HISTORY_MESSAGE_CHARS {
+            return Err(ERR_INPUT_TOO_LARGE.to_string());
+        }
+        history_chars += chars;
+    }
+    if history_chars > MAX_HISTORY_CHARS {
+        return Err(ERR_INPUT_TOO_LARGE.to_string());
+    }
+    let history_json = if history.is_empty() {
+        None
+    } else {
+        Some(serde_json::to_string(&history).map_err(|_| "ASSISTANT_INVALID_HISTORY".to_string())?)
+    };
     let context_json = prepare_context(&request, context)?;
 
     let settings = storage_assistant::load(pool.inner()).await?;
@@ -525,7 +616,7 @@ pub async fn assistant_generate(
     let snapshot_chars = run_snapshot_json
         .as_deref()
         .map_or(0, |json| json.chars().count());
-    if context_json.chars().count() + user_message.chars().count() + snapshot_chars
+    if context_json.chars().count() + user_message.chars().count() + history_chars + snapshot_chars
         > MAX_PROMPT_CHARS
     {
         return Err(ERR_INPUT_TOO_LARGE.to_string());
@@ -534,12 +625,15 @@ pub async fn assistant_generate(
     let mut config = provider_config(pool.inner(), &provider).await?;
     config.model = active_model_id;
     let cancellation_token = state.begin_request().await;
+    let history_prompt = history_json.as_deref().map_or_else(String::new, |json| {
+        format!("CONVERSATION_HISTORY_JSON:\n{json}\n\n")
+    });
     let user_prompt = match run_snapshot_json {
         Some(snapshot_json) => format!(
-            "OBJECT_CONTEXT_JSON:\n{context_json}\n\nRUN_SNAPSHOT_JSON:\n{snapshot_json}\n\nUSER_REQUEST:\n{user_message}"
+            "OBJECT_CONTEXT_JSON:\n{context_json}\n\n{history_prompt}RUN_SNAPSHOT_JSON:\n{snapshot_json}\n\nUSER_REQUEST:\n{user_message}"
         ),
         None => format!(
-            "OBJECT_CONTEXT_JSON:\n{context_json}\n\nUSER_REQUEST:\n{user_message}"
+            "OBJECT_CONTEXT_JSON:\n{context_json}\n\n{history_prompt}USER_REQUEST:\n{user_message}"
         ),
     };
     let sys = system_prompt(request.target);
@@ -566,6 +660,17 @@ pub async fn assistant_generate(
     state.finish_request().await;
 
     let completion = completion.map_err(provider_error)?;
+    // The raw output (plain text + tool arguments) is kept for the contract
+    // error excerpt — `parse_provider_completion` consumes `completion`.
+    let raw_completion = format!(
+        "{}{}",
+        completion.text,
+        completion
+            .tool_arguments
+            .as_deref()
+            .map(|args| format!("\n{args}"))
+            .unwrap_or_default(),
+    );
     let parsed = parse_provider_completion(completion)?;
     let response = AssistantGenerateResponse {
         message_id: uuid::Uuid::new_v4().to_string(),
@@ -573,8 +678,16 @@ pub async fn assistant_generate(
         action: parsed.action,
         warnings: parsed.warnings,
     };
-    contract::validate_generate_response(request.target, &response)
-        .map_err(|error| format!("ASSISTANT_INVALID_RESPONSE: {error}"))?;
+    contract::validate_generate_response(request.target, &response).map_err(|error| {
+        // The DEBUG name (Path / Summary / …) is the frontend's issue-key
+        // contract (see `CONTRACT_ISSUE_DEBUG_NAMES`); Display would leak an
+        // English sentence the map cannot match — that was the bug that made
+        // every contract failure render as the generic invalid-response text.
+        format!(
+            "ASSISTANT_INVALID_RESPONSE: {error:?} | raw: {}",
+            bounded_excerpt(&raw_completion)
+        )
+    })?;
     Ok(response)
 }
 
@@ -655,5 +768,50 @@ mod tests {
             tool_arguments: None,
         };
         assert!(parse_provider_completion(missing_arguments).is_err());
+    }
+
+    #[test]
+    fn parses_fenced_patch_tool_arguments() {
+        // Some providers wrap the JSON arguments string in a markdown fence
+        // even though the wire format is a JSON string — parse anyway.
+        let fenced = parse_provider_completion(ProviderCompletion {
+            text: String::new(),
+            tool_name: Some(ASSISTANT_PATCH_TOOL_NAME.to_string()),
+            tool_arguments: Some("```json\n{\"summary\":\"S\",\"operations\":[]}\n```".to_string()),
+        })
+        .unwrap();
+        assert!(matches!(
+            fenced.action,
+            Some(crate::core::assistant::types::AssistantAction::ProposePatch { .. })
+        ));
+    }
+
+    #[test]
+    fn invalid_response_errors_carry_stage_and_bounded_raw_excerpt() {
+        // A broken JSON object surfaces the serde error AND the raw output.
+        let broken = parse_provider_output("{oops}");
+        let error = broken.unwrap_err();
+        assert!(error.starts_with("ASSISTANT_INVALID_RESPONSE: "));
+        assert!(error.contains("json parse failed"));
+        assert!(error.contains("| raw: {oops"));
+
+        // The unknown tool name is part of the reason.
+        let unknown = parse_provider_completion(ProviderCompletion {
+            text: "hi".to_string(),
+            tool_name: Some("execute".to_string()),
+            tool_arguments: Some("{}".to_string()),
+        })
+        .unwrap_err();
+        assert!(unknown.contains("unknown tool call"));
+        assert!(unknown.contains("| raw: hi"));
+
+        // The excerpt is bounded: long output collapses to one line + ellipsis.
+        let long = parse_provider_output(&format!("{{\"a\": \"{}\", broken}}", "x".repeat(2_000)))
+            .unwrap_err();
+        let raw_start = long.find("| raw:").unwrap() + "| raw:".len();
+        let excerpt = long[raw_start..].trim();
+        assert!(excerpt.chars().count() <= 401);
+        assert!(excerpt.ends_with('…'));
+        assert!(!excerpt.contains('\n'));
     }
 }

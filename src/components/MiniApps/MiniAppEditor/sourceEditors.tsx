@@ -379,6 +379,10 @@ export function StatusSourceEditor({
       value: "http",
       label: t("miniapps.editor.actionType.http"),
     },
+    {
+      value: "self",
+      label: t("miniapps.editor.actionType.self"),
+    },
   ];
 
   const emit = (next: StatusSource, historyKey?: string): void => {
@@ -386,7 +390,7 @@ export function StatusSourceEditor({
       setStashedCommandRef(next);
     } else if (next.kind === "inline") {
       setStashedInline(next);
-    } else {
+    } else if (next.kind === "http") {
       setStashedHttp(next);
     }
     onChange(next, historyKey);
@@ -406,7 +410,7 @@ export function StatusSourceEditor({
             setStashedCommandRef(source);
           } else if (source.kind === "inline") {
             setStashedInline(source);
-          } else {
+          } else if (source.kind === "http") {
             setStashedHttp(source);
           }
           if (kind === "commandRef") {
@@ -415,6 +419,8 @@ export function StatusSourceEditor({
             );
           } else if (kind === "inline") {
             onChange(stashedInline ?? { kind: "inline", script: "" });
+          } else if (kind === "self") {
+            onChange({ kind: "self" });
           } else {
             onChange(
               stashedHttp ?? { kind: "http", url: "", method: "GET" },
@@ -472,6 +478,9 @@ export function StatusSourceEditor({
             />
           </div>
         </>
+      ) : null}
+      {source.kind === "self" ? (
+        <p className="form-hint">{t("miniapps.editor.selfSourceHint")}</p>
       ) : null}
       {source.kind === "http" ? (
         <HttpSpecFields
